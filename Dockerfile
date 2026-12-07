@@ -25,69 +25,21 @@ RUN pip install --no-cache-dir nuitka
 # Compile application modules (protected source code)
 # =========================
 
-RUN mkdir -p /build/compiled/src/ui
-RUN mkdir -p /build/compiled/src/sql_tool
-RUN mkdir -p /build/compiled/src/services
+# Every module in these folders is compiled, so new files need no changes here.
+# frontend/app.py and frontend/pages stay as source: Streamlit runs them as scripts.
+RUN set -e; \
+    for module in $(find backend database frontend/components frontend/paths.py \
+        -name "*.py" ! -name "__init__.py"); do \
+        python -m nuitka \
+            --module \
+            --remove-output \
+            --output-dir="/build/compiled/$(dirname "$module")" \
+            "$module"; \
+    done; \
+    for package in backend database frontend frontend/components; do \
+        touch "/build/compiled/$package/__init__.py"; \
+    done
 
-
-# -------------------------
-# UI
-# -------------------------
-
-RUN python -m nuitka \
-    --module \
-    --output-dir=/build/compiled/src/ui \
-    src/ui/upload.py
-
-RUN python -m nuitka \
-    --module \
-    --output-dir=/build/compiled/src/ui \
-    src/ui/download.py
-
-RUN python -m nuitka \
-    --module \
-    --output-dir=/build/compiled/src/ui \
-    src/ui/ui_tools.py
-
-RUN python -m nuitka \
-    --module \
-    --output-dir=/build/compiled/src/ui \
-    src/ui/preview.py
-
-RUN python -m nuitka \
-    --module \
-    --output-dir=/build/compiled/src/ui \
-    src/ui/drone_model.py
-
-RUN python -m nuitka \
-    --module \
-    --output-dir=/build/compiled/src/ui \
-    src/ui/usagi_model.py
-
-
-# -------------------------
-# SQL
-# -------------------------
-
-RUN python -m nuitka \
-    --module \
-    --output-dir=/build/compiled/src/sql_tool \
-    src/sql_tool/connection.py
-
-RUN python -m nuitka \
-    --module \
-    --output-dir=/build/compiled/src/sql_tool \
-    src/sql_tool/queries.py
-
-
-# -------------------------
-# Services
-# -------------------------
-
-RUN python -m nuitka \
-    --module \
-    --output-dir=/build/compiled/src/services \
-    src/services/report_service.py
 
 # =========================
 # MySQL stage
@@ -123,58 +75,23 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
 
 # =========================
-# Application assets
+# Compiled modules (protected)
 # =========================
 
-COPY --from=builder /build/assets /app/assets
+COPY --from=builder /build/compiled/ /app/
 
 
 # =========================
-# Streamlit entrypoint
+# Streamlit entrypoint, pages and assets
 # =========================
 
-COPY --from=builder /build/app.py /app/app.py
+COPY --from=builder /build/frontend/app.py /app/frontend/app.py
 
-COPY --from=builder /build/src/pages /app/src/pages
+COPY --from=builder /build/frontend/pages /app/frontend/pages
+
+COPY --from=builder /build/frontend/assets /app/frontend/assets
 
 COPY --from=builder /build/.streamlit /app/.streamlit
-
-
-# =========================
-# Compiled UI modules (protected)
-# =========================
-
-RUN mkdir -p /app/src/ui
-
-COPY --from=builder /build/compiled/src/ui/ /app/src/ui/
-
-
-# =========================
-# Compiled SQL modules (protected)
-# =========================
-
-RUN mkdir -p /app/src/sql_tool
-
-COPY --from=builder /build/compiled/src/sql_tool/ /app/src/sql_tool/
-
-
-# =========================
-# Compiled services (protected)
-# =========================
-
-RUN mkdir -p /app/src/services
-
-COPY --from=builder /build/compiled/src/services/ /app/src/services/
-
-
-# =========================
-# Package markers
-# =========================
-
-RUN touch /app/src/__init__.py
-RUN touch /app/src/ui/__init__.py
-RUN touch /app/src/sql_tool/__init__.py
-RUN touch /app/src/services/__init__.py
 
 
 # =========================
@@ -199,4 +116,4 @@ HEALTHCHECK \
     --retries=3 \
     CMD curl --fail http://localhost:8501/_stcore/health || exit 1
 
-ENTRYPOINT ["streamlit", "run", "/app/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+ENTRYPOINT ["streamlit", "run", "/app/frontend/app.py", "--server.port=8501", "--server.address=0.0.0.0"]

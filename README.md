@@ -5,45 +5,36 @@ A Streamlit-based application for managing drone inspection reports.
 ## Project Structure
 
 ```
-drovision/
-├── 📂 src/                          # Application source code
-│   ├── app_prototype.py            # Main Streamlit application
-│   ├── pages/                      # Streamlit sub-pages (uncompiled)
-│   ├── ui/                         # UI modules (Nuitka-compiled)
-│   ├── sql_tool/                   # Database layer (Nuitka-compiled)
-│   └── services/                   # Business logic (Nuitka-compiled)
-│
-├── 📂 config/                       # Configuration files
-│   ├── app.yml                     # Application configuration
-│   ├── .env                        # Environment variables (credentials)
-│   └── database/
-│       └── init.sql                # Database schema
-│
-├── 📂 docker/                       # Docker infrastructure
-│   ├── Dockerfile                  # Multi-stage build with Nuitka
-│   ├── docker-compose.yml          # Container orchestration
-│   └── wait-for-mysql.sh           # MySQL readiness script
-│
-├── 📂 scripts/                      # Development scripts
-│   ├── build.sh                    # Build script with validation
-│   ├── deploy.sh                   # Deployment automation
-│   └── cleanup.sh                  # Cleanup runtime data
-│
-├── 📂 static/                       # Static assets (included in image)
-│   ├── .streamlit/                 # Streamlit configuration
-│   ├── images/                     # Application images
-│   └── models/                     # 3D models
-│
-├── 📂 runtime/                      # Runtime data (gitignored)
-│   ├── logs/                       # Application logs
-│   ├── backups/                    # Database backups
-│   └── mysql_data/                 # MySQL data directory
-│
-├── requirements.txt                 # Python dependencies
-├── .env.example                     # Environment variable template
-├── .dockerignore                    # Docker build exclusions
-└── .gitignore                       # Git exclusions
+├── frontend/            # Streamlit UI
+│   ├── app.py           # Entrypoint and navigation
+│   ├── pages/           # One file per page
+│   ├── components/      # Upload form, report table, filters, dialogs, 3D viewers
+│   └── assets/          # Images and 3D models
+├── backend/             # Business logic, no UI code
+│   ├── report_service.py  # Public interface: list, create, delete, files
+│   ├── storage.py       # Reads and writes inspection files
+│   ├── airflow.py       # Airflow API client
+│   ├── config.py        # Settings
+│   └── errors.py        # Errors with user-facing messages
+├── database/            # MySQL schema, connection and queries
+├── tests/
+├── config/              # config.yml and .env (.env is not committed)
+├── scripts/             # build.sh and deploy.sh
+├── Dockerfile
+└── docker-compose.yml
 ```
+
+### Layers
+
+Dependencies go one way: **frontend → backend → database**.
+
+- `frontend` calls `backend.report_service`. It never runs SQL, touches inspection files or calls Airflow.
+- `backend` never imports Streamlit.
+- `database` imports neither of the others.
+
+`tests/test_layers.py` enforces this. New API endpoints should live outside
+`frontend` (for example in `backend/api/`) and call the same
+`backend.report_service` functions as the UI.
 
 ## Quick Start
 
@@ -57,6 +48,15 @@ drovision/
 # Or use docker-compose directly
 docker-compose up --build -d
 ```
+
+To run without Docker, with a reachable MySQL and the `/data` folders in place:
+
+```bash
+pip install -r requirements.txt
+PYTHONPATH=. streamlit run frontend/app.py
+```
+
+Run the tests with `python -m pytest` from the repository root.
 
 ### Production Deployment
 
@@ -79,29 +79,17 @@ docker-compose up --build -d
 
 ### Environment Variables (.env)
 
-Copy `.env.example` to `.env` and update:
+Copy `.env.example` to `config/.env` and update:
 
 - `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` - Database connection
-- `MYSQL_ROOT_PASSWORD` - MySQL root password
-- `AIRFLOW_URL`, `AIRFLOW_API_USER`, `AIRFLOW_API_PASSWORD` - Airflow integration
+- `DB_PORT` - Database port (default 3306)
+- `MYSQL_ROOT_PASSWORD`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD` - MySQL container setup
+- `AIRFLOW_URL`, `AIRFLOW_API_USER`, `AIRFLOW_API_PASSWORD` - Airflow integration (optional)
 
-### Application Config (config/app.yml)
+### Application Config (config/config.yml)
 
-- `directories.output` - Row inspection output path
-- `directories.solar_output` - Solar inspection output path
-
-## Cleaning
-
-```bash
-# Remove runtime data
-./scripts/cleanup.sh --runtime
-
-# Remove build artifacts
-./scripts/cleanup.sh --build
-
-# Remove everything
-./scripts/cleanup.sh --all
-```
+- `directories.input` - Where uploads are saved for Airflow
+- `directories.output` - Where Airflow writes finished reports
 
 ## Tech Stack
 

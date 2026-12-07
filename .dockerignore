@@ -6,8 +6,8 @@ Dockerfile
 Dockerfile.*
 
 # Development
-__pycache__
-*.pyc
+**/__pycache__
+**/*.pyc
 *.pyo
 *.pyd
 .Python
@@ -47,7 +47,7 @@ docs/
 docker-compose.*.yml
 
 # Config directory (contains sensitive files)
-<!-- config/ -->
+config/
 
 # Script files (development only)
 scripts/

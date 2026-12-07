@@ -1,3 +1,15 @@
 directories:
+  # Right-of-Way: uploads go to input, Airflow writes to output
   input: "/data/EGAT/inspections/row"
   output: "/data/EGAT/inspections/output/row"
+
+  # Solar: one folder per report, shared with Airflow
+  solar: "/data/solar"
+
+# Names inside a Solar report folder, as the Solar pipeline expects them
+solar_layout:
+  mapping: "mapping"
+  thermal_eo: "thermal/EO"
+  thermal_ir: "thermal/IR"
+  outputs: "Outputs"
+  report_pattern: "*.html"

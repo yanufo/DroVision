@@ -1,24 +1,60 @@
+# Fixed, so the database volume does not depend on the folder name
+name: drovision
+
 services:
   drovision-app:
+    image: drovision-drovision-app
     build:
       context: .
       dockerfile: Dockerfile
       target: app
 
+    restart: unless-stopped
+
     ports:
       - "8501:8501"
 
+    # The UI only talks to the API. It needs no database access or data folders.
+    environment:
+      API_URL: http://drovision-api:8000
+
+    depends_on:
+      drovision-api:
+        condition: service_healthy
+
+    networks:
+      - airflow-network
+
+
+  # HTTP API (backend/api/main.py), using the image built by drovision-app
+  drovision-api:
+    image: drovision-drovision-app
+    pull_policy: never
+    restart: unless-stopped
+
+    entrypoint: ["uvicorn", "backend.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+    # No authentication, so only this machine may connect
+    ports:
+      - "127.0.0.1:8000:8000"
+
     volumes:
-      # Host directories
+      # Host directories. /data/solar is shared with Airflow.
       - /home:/home
       - /data:/data
-      # - /inspection:/inspection
-      
-      # Runtime configuration files (mounted from config directory)
+
+      # Runtime configuration, editable on site without a rebuild
       - ./config/config.yml:/app/config/config.yml:ro
 
     env_file:
       - ./config/.env
+
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
 
     depends_on:
       mysql:
@@ -29,6 +65,7 @@ services:
 
 
   mysql:
+    image: drovision-mysql
     build:
       context: .
       dockerfile: Dockerfile

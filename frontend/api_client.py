@@ -1,0 +1,160 @@
+"""The frontend's only connection to the backend: the HTTP API."""
+
+import os
+
+import httpx
+
+API_URL = os.getenv("API_URL") or "http://localhost:8000"
+
+ROW = "/row/reports"
+SOLAR = "/solar/reports"
+
+# Saving a large upload or packing a ZIP takes the server a while.
+LONG_TIMEOUT = httpx.Timeout(None, connect=10)
+
+_client = httpx.Client(
+    base_url=f"{API_URL.rstrip('/')}/api/v1",
+    timeout=30,
+)
+
+
+class ApiError(Exception):
+    """The message can be shown to the user."""
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+def _request(method, path, **kwargs):
+    try:
+        response = _client.request(method, path, **kwargs)
+    except httpx.HTTPError as error:
+        raise ApiError("The DroVision server cannot be reached.") from error
+
+    if response.is_success:
+        return response
+
+    try:
+        body = response.json()
+        raise ApiError(body["detail"], body["code"])
+    except (ValueError, KeyError, TypeError):
+        raise ApiError(f"Unexpected server error (HTTP {response.status_code}).") from None
+
+
+def _get_file(path):
+    """Return the file's bytes, or None if it does not exist."""
+    try:
+        return _request("GET", path, timeout=LONG_TIMEOUT).content
+    except ApiError as error:
+        if error.code == "not_found":
+            return None
+        raise
+
+
+def _get_statuses(path, report_ids):
+    rows = _request("GET", f"{path}/statuses", params={"ids": report_ids}).json()
+    return {row["id"]: row["status"] for row in rows}
+
+
+# ==================================================
+# RIGHT-OF-WAY
+# ==================================================
+
+def list_row_reports(filters=None):
+    return _request("GET", ROW, params=filters).json()
+
+
+def get_row_report(report_id):
+    return _request("GET", f"{ROW}/{report_id}").json()
+
+
+def get_row_statuses(report_ids):
+    """Return {report id: status}."""
+    return _get_statuses(ROW, report_ids)
+
+
+def create_row_report(uav_id, inspection_datetime, safe_clearance, video, srt):
+    """video and srt are Streamlit uploads."""
+    _request(
+        "POST",
+        ROW,
+        data={
+            "uav_id": uav_id,
+            "inspection_datetime": inspection_datetime.isoformat(),
+            "safe_clearance": safe_clearance,
+        },
+        files={"video": (video.name, video), "srt": (srt.name, srt)},
+        timeout=LONG_TIMEOUT,
+    )
+
+
+def delete_row_report(report_id):
+    _request("DELETE", f"{ROW}/{report_id}")
+
+
+def get_row_file(report_id, kind):
+    """kind is "report", "video" or "debug"."""
+    return _get_file(f"{ROW}/{report_id}/files/{kind}")
+
+
+def get_row_archive(report_ids, kinds):
+    """Return (ZIP bytes, names of missing files)."""
+    response = _request(
+        "POST",
+        f"{ROW}/archive",
+        json={"report_ids": report_ids, "files": kinds},
+        timeout=LONG_TIMEOUT,
+    )
+    missing = response.headers.get("X-Missing-Files", "")
+    return response.content, [name for name in missing.split(",") if name]
+
+
+# ==================================================
+# SOLAR
+# ==================================================
+
+def list_solar_reports(filters=None):
+    return _request("GET", SOLAR, params=filters).json()
+
+
+def get_solar_report(report_id):
+    return _request("GET", f"{SOLAR}/{report_id}").json()
+
+
+def get_solar_statuses(report_ids):
+    """Return {report id: status}."""
+    return _get_statuses(SOLAR, report_ids)
+
+
+def create_solar_report(**parameters):
+    """Return the ID of the new, still empty report."""
+    return _request("POST", SOLAR, json=parameters).json()["id"]
+
+
+def upload_solar_files(report_id, dataset, files):
+    """files are (filename, file object) pairs."""
+    _request(
+        "POST",
+        f"{SOLAR}/{report_id}/datasets/{dataset}/files",
+        files=[("files", item) for item in files],
+        timeout=LONG_TIMEOUT,
+    )
+
+
+def submit_solar_report(report_id, expected_files=None):
+    """Start processing. expected_files is not needed to retry a failed report."""
+    _request(
+        "POST",
+        f"{SOLAR}/{report_id}/submit",
+        json={"expected_files": expected_files},
+        timeout=60,
+    )
+
+
+def discard_solar_report(report_id):
+    _request("DELETE", f"{SOLAR}/{report_id}")
+
+
+def get_solar_html(report_id):
+    return _get_file(f"{SOLAR}/{report_id}/files/report")

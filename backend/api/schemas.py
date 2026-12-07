@@ -1,0 +1,106 @@
+"""Request and response bodies. These are the contract with the frontend."""
+
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, NaiveDatetime, StringConstraints
+
+Order = Literal["asc", "desc"]
+RowStatus = Literal["Queued", "Processing", "Completed", "Failed"]
+SolarStatus = Literal["Uploading", "Queued", "Processing", "Completed", "Failed"]
+
+
+def text(max_length):
+    return Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=max_length),
+    ]
+
+
+class ErrorResponse(BaseModel):
+    code: str = Field(description="Stable identifier for programs.")
+    detail: str = Field(description="Message that can be shown to the user.")
+
+    model_config = ConfigDict(json_schema_extra={
+        "example": {"code": "not_found", "detail": "Report not found."},
+    })
+
+
+class CreatedReport(BaseModel):
+    id: int
+
+
+class ReportStatus(BaseModel):
+    id: int
+    status: str
+
+
+class RowReport(BaseModel):
+    id: int
+    filename: str
+    uav_id: int
+    inspection_datetime: datetime = Field(description="Local time, as entered.")
+    safe_clearance_distance: int = Field(description="Metres.")
+    status: str
+    created_at: datetime | None = Field(description="UTC. Null for old reports.")
+    updated_at: datetime | None = Field(description="UTC. Null if never updated.")
+
+
+class ArchiveRequest(BaseModel):
+    report_ids: list[int] = Field(min_length=1)
+    files: list[Literal["report", "video"]] = Field(min_length=1)
+
+
+class NewSolarReport(BaseModel):
+    report_name: text(100) = Field(
+        description="Unique. Letters, digits, '_' and '-' only.",
+    )
+    drone_model: text(100)
+    inspection_site: text(200)
+    uav_id: text(50)
+    inspection_datetime: NaiveDatetime = Field(
+        description="Local time without a timezone.",
+    )
+
+    model_config = ConfigDict(json_schema_extra={"example": {
+        "report_name": "20261126_meiji",
+        "drone_model": "DJI M4TD",
+        "inspection_site": "Meiji Solar Farm",
+        "uav_id": "15001",
+        "inspection_datetime": "2026-11-26T12:00:00",
+    }})
+
+
+class SolarReport(BaseModel):
+    id: int
+    report_name: str
+    drone_model: str
+    inspection_site: str
+    uav_id: str
+    inspection_datetime: datetime = Field(description="Local time, as entered.")
+    status: SolarStatus
+    error_message: str | None = Field(description="Why the report failed.")
+    created_at: datetime = Field(description="UTC.")
+    updated_at: datetime = Field(description="UTC.")
+
+
+class DatasetFiles(BaseModel):
+    file_count: int = Field(description="Images now in the dataset.")
+
+
+class ExpectedFiles(BaseModel):
+    mapping: int = Field(ge=1)
+    thermal_eo: int = Field(ge=1)
+    thermal_ir: int = Field(ge=1)
+
+
+class SubmitRequest(BaseModel):
+    expected_files: ExpectedFiles | None = Field(
+        default=None,
+        description="Number of images sent per dataset. Optional for a retry.",
+    )
+
+
+def errors(*status_codes):
+    """The responses argument of an endpoint, for the documentation."""
+    return {code: {"model": ErrorResponse} for code in status_codes}

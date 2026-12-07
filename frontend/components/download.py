@@ -1,6 +1,7 @@
 import streamlit as st
 
-from backend import report_service
+from frontend import api_client
+from frontend.api_client import ApiError
 
 
 def warn_missing_files(missing_files):
@@ -12,9 +13,10 @@ def warn_missing_files(missing_files):
         )
 
 
-def download_single_file(filename, extension, label, mime, key, missing_label):
+def download_single_file(report, kind, extension, label, mime, key, missing_label):
 
-    data = report_service.get_output_file(filename, extension)
+    filename = report["filename"]
+    data = api_client.get_row_file(report["id"], kind)
 
     if data is None:
         st.warning(f"{missing_label} not found: {filename}.{extension}")
@@ -31,15 +33,18 @@ def download_single_file(filename, extension, label, mime, key, missing_label):
     )
 
 
-def download_zip(filenames, extensions, label, zip_filename, key):
+def download_zip(reports, kinds, label, zip_filename, key):
 
-    zip_buffer, missing_files = report_service.build_zip(filenames, extensions)
+    zip_bytes, missing_files = api_client.get_row_archive(
+        [report["id"] for report in reports],
+        kinds,
+    )
 
     warn_missing_files(missing_files)
 
     st.download_button(
         label=label,
-        data=zip_buffer,
+        data=zip_bytes,
         file_name=zip_filename,
         mime="application/zip",
         use_container_width=True,
@@ -70,19 +75,26 @@ def download_dialog(selected_reports):
         key="download_type",
     )
 
-    filenames = [report["filename"] for report in selected_reports]
+    try:
+        show_download_button(selected_reports, download_type)
+    except ApiError as error:
+        st.error(str(error))
+
+
+def show_download_button(selected_reports, download_type):
 
     # ==================================================
     # SINGLE REPORT
     # ==================================================
 
-    if len(filenames) == 1:
+    if len(selected_reports) == 1:
 
-        filename = filenames[0]
+        report = selected_reports[0]
 
         if download_type == "Videos":
             download_single_file(
-                filename,
+                report,
+                "video",
                 "mp4",
                 label="⬇ Download Video",
                 mime="video/mp4",
@@ -92,7 +104,8 @@ def download_dialog(selected_reports):
 
         elif download_type == "HTML Reports":
             download_single_file(
-                filename,
+                report,
+                "report",
                 "html",
                 label="⬇ Download HTML Report",
                 mime="text/html",
@@ -102,10 +115,10 @@ def download_dialog(selected_reports):
 
         else:
             download_zip(
-                filenames,
-                ["mp4", "html"],
+                selected_reports,
+                ["video", "report"],
                 label="⬇ Download Report",
-                zip_filename=filename + ".zip",
+                zip_filename=report["filename"] + ".zip",
                 key="download_single_both",
             )
 
@@ -115,15 +128,15 @@ def download_dialog(selected_reports):
     # MULTIPLE REPORTS
     # ==================================================
 
-    extensions, zip_filename = {
-        "Videos": (["mp4"], "videos.zip"),
-        "HTML Reports": (["html"], "html_reports.zip"),
-        "Videos + HTML Reports": (["mp4", "html"], "reports.zip"),
+    kinds, zip_filename = {
+        "Videos": (["video"], "videos.zip"),
+        "HTML Reports": (["report"], "html_reports.zip"),
+        "Videos + HTML Reports": (["video", "report"], "reports.zip"),
     }[download_type]
 
     download_zip(
-        filenames,
-        extensions,
+        selected_reports,
+        kinds,
         label=f"⬇ Download {zip_filename}",
         zip_filename=zip_filename,
         key="download_multiple",

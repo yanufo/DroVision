@@ -28,7 +28,7 @@ RUN pip install --no-cache-dir nuitka
 # Every module in these folders is compiled, so new files need no changes here.
 # frontend/app.py and frontend/pages stay as source: Streamlit runs them as scripts.
 RUN set -e; \
-    for module in $(find backend database frontend/components frontend/paths.py \
+    for module in $(find backend database frontend/components frontend/paths.py frontend/api_client.py \
         -name "*.py" ! -name "__init__.py"); do \
         python -m nuitka \
             --module \
@@ -36,7 +36,7 @@ RUN set -e; \
             --output-dir="/build/compiled/$(dirname "$module")" \
             "$module"; \
     done; \
-    for package in backend database frontend frontend/components; do \
+    for package in backend backend/api database frontend frontend/components; do \
         touch "/build/compiled/$package/__init__.py"; \
     done
 
@@ -79,6 +79,9 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 # =========================
 
 COPY --from=builder /build/compiled/ /app/
+
+# Read by database/migrate.py when the API starts
+COPY --from=builder /build/database/migrations /app/database/migrations
 
 
 # =========================

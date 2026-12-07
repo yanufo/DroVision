@@ -11,16 +11,54 @@ CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 load_dotenv(CONFIG_DIR / ".env")
 
 with open(CONFIG_DIR / "config.yml", "r") as f:
-    _directories = yaml.safe_load(f)["directories"]
+    _settings = yaml.safe_load(f)
+
+# Everything except the output directory is optional in config.yml, so that
+# existing on-site files keep working.
+_directories = _settings["directories"]
+_solar_layout = _settings.get("solar_layout") or {}
+
+
+# Right-of-Way ------------------------------------------------------
 
 # Uploaded files go here; Airflow picks them up.
-# Optional in config.yml so that existing on-site files keep working.
 INPUT_DIR = Path(_directories.get("input", "/data/EGAT/inspections/row"))
 
 # Airflow writes the finished videos and HTML reports here.
 OUTPUT_DIR = Path(_directories["output"])
 
+
+# Solar -------------------------------------------------------------
+
+# Contains one folder per report.
+SOLAR_DIR = Path(_directories.get("solar", "/data/solar"))
+
+# Dataset name in the API -> folder inside the report folder.
+SOLAR_DATASETS = {
+    "mapping": _solar_layout.get("mapping", "mapping"),
+    "thermal_eo": _solar_layout.get("thermal_eo", "thermal/EO"),
+    "thermal_ir": _solar_layout.get("thermal_ir", "thermal/IR"),
+}
+
+SOLAR_OUTPUTS = _solar_layout.get("outputs", "Outputs")
+SOLAR_REPORT_PATTERN = _solar_layout.get("report_pattern", "*.html")
+
+
+# Airflow -----------------------------------------------------------
+
 AIRFLOW_URL = os.getenv("AIRFLOW_URL") or "http://airflow-webserver:8080"
 AIRFLOW_API_USER = os.getenv("AIRFLOW_API_USER") or "airflow"
 AIRFLOW_API_PASSWORD = os.getenv("AIRFLOW_API_PASSWORD") or "airflow"
 AIRFLOW_DAG_ID = "EGATWorkflowPipeline"
+
+# The DAG that the application triggers for a Solar report.
+SOLAR_PREPROCESSING_DAG_ID = (
+    os.getenv("SOLAR_PREPROCESSING_DAG_ID") or "SolarPreprocessingPipeline"
+)
+
+# The DAG that follows it and writes the HTML report. Without it, failures of
+# that DAG are only noticed after SOLAR_TIMEOUT_HOURS.
+SOLAR_PROCESSING_DAG_ID = os.getenv("SOLAR_PROCESSING_DAG_ID") or None
+
+STATUS_SYNC_SECONDS = float(os.getenv("STATUS_SYNC_SECONDS") or 15)
+SOLAR_TIMEOUT_HOURS = float(os.getenv("SOLAR_TIMEOUT_HOURS") or 24)

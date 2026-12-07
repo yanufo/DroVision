@@ -1,57 +1,17 @@
-import pandas as pd
+from datetime import datetime
+
 import streamlit as st
 
-from backend import report_service
+from frontend import api_client
+from frontend.api_client import ApiError
 from frontend.components.download import download_dialog
 from frontend.components.preview import preview_dialog
+from frontend.components.status import refresh_statuses
 
-STATUS_COLORS = {
-    "Queued": "#1E88E5",
-    "Processing": "#FB8C00",
-    "Completed": "#43A047",
-    "Failed": "#E53935",
-}
 COL_WEIGHTS = [1,6,2,3,3,1]
 
 
-def status_badge_html(status):
-
-    color = STATUS_COLORS.get(
-        status,
-        "#757575",
-    )
-
-    return (
-        f'<span style="'
-        f'background-color:{color}; '
-        f'color:white; '
-        f'padding:3px 12px; '
-        f'border-radius:12px; '
-        f'font-size:0.85em; '
-        f'font-weight:600; '
-        f'white-space:nowrap;">'
-        f'{status}'
-        f'</span>'
-    )
-
-
-@st.fragment(run_every=5)
-def refresh_statuses(report_ids, status_placeholders):
-
-    status_map = report_service.get_statuses(report_ids)
-
-    for rid, placeholder in status_placeholders.items():
-
-        status = status_map.get(rid)
-
-        if status is not None:
-            placeholder.markdown(
-                status_badge_html(status),
-                unsafe_allow_html=True,
-            )
-
-
-def get_selected_visible_ids(df):
+def get_selected_visible_ids(reports):
     """
     Return IDs of reports that are currently visible
     and whose checkbox is selected.
@@ -59,7 +19,7 @@ def get_selected_visible_ids(df):
 
     selected_ids = []
 
-    for rid in df["id"].tolist():
+    for rid in [report["id"] for report in reports]:
 
         if st.session_state.get(
             f"chk_{rid}",
@@ -70,21 +30,25 @@ def get_selected_visible_ids(df):
     return selected_ids
 
 
-def display_table(df):
+def display_table(reports):
 
     # ==================================================
     # VISIBLE REPORT IDS
     # ==================================================
-    if not df.empty:
-        visible_ids = df["id"].tolist()
+    if reports:
+        visible_ids = [report["id"] for report in reports]
 
-        completed_ids = df.loc[df["status"] == "Completed","id",].tolist()
+        completed_ids = [
+            report["id"]
+            for report in reports
+            if report["status"] == "Completed"
+        ]
 
         # ==================================================
         # ACTION BAR
         # ==================================================
 
-        selected_visible_ids = get_selected_visible_ids(df)
+        selected_visible_ids = get_selected_visible_ids(reports)
 
         col1, col2, col3, col4 = st.columns(4)
 
@@ -153,13 +117,15 @@ def display_table(df):
 
         if download:
 
-            selected_visible_ids = get_selected_visible_ids(df)
+            selected_visible_ids = get_selected_visible_ids(reports)
 
             if selected_visible_ids:
 
-                selected_reports = df[
-                    df["id"].isin(selected_visible_ids)
-                ].to_dict("records")
+                selected_reports = [
+                    report
+                    for report in reports
+                    if report["id"] in selected_visible_ids
+                ]
 
                 download_dialog(
                     selected_reports
@@ -176,7 +142,7 @@ def display_table(df):
 
         if delete_all_report:
 
-            ids_to_delete = get_selected_visible_ids(df)
+            ids_to_delete = get_selected_visible_ids(reports)
 
             if not ids_to_delete:
 
@@ -188,7 +154,11 @@ def display_table(df):
 
                 for report_id in ids_to_delete:
 
-                    report_service.delete_report(report_id)
+                    try:
+                        api_client.delete_row_report(report_id)
+                    except ApiError as error:
+                        st.error(str(error))
+                        st.stop()
 
                     # ----------------------------------
                     # Remove selection state
@@ -232,7 +202,7 @@ def display_table(df):
         # TABLE ROWS
         # ==================================================
 
-        for _, report in df.iterrows():
+        for report in reports:
 
             rid = report["id"]
 
@@ -267,17 +237,13 @@ def display_table(df):
 
             if clicked:
 
-                latest_report = report_service.get_report(
-                    rid
-                )
+                try:
+                    latest_report = api_client.get_row_report(rid)
+                except ApiError as error:
+                    st.error(str(error))
+                    st.stop()
 
-                if latest_report is None:
-
-                    st.error(
-                        "Report not found."
-                    )
-
-                elif latest_report["status"] == "Completed":
+                if latest_report["status"] == "Completed":
 
                     preview_dialog(rid)
 
@@ -300,7 +266,7 @@ def display_table(df):
             # Date
             # ----------------------------------
 
-            inspection_time = pd.to_datetime(
+            inspection_time = datetime.fromisoformat(
                 report["inspection_datetime"]
             )
 
@@ -337,8 +303,8 @@ def display_table(df):
         # ==================================================
 
         refresh_statuses(
-            visible_ids,
+            api_client.get_row_statuses,
             status_placeholders,
         )
     else:
-        st.write("")
+        st.info("No reports found.")

@@ -1,211 +1,167 @@
-import pandas as pd
+"""Filter panels. Each returns query parameters for the list endpoint."""
+
 import streamlit as st
 
-STATUS_OPTIONS = ['Queued','Processing','Failed','Completed']
-SORT_OPTIONS = ["Newest First","Filename","UAV ID","Inspection Date Time","Safe Clearance Distance (m)","Status",]
+STATUS_OPTIONS = ["Queued", "Processing", "Failed", "Completed"]
+
+ROW_SORT = {
+    "Newest First": "created",
+    "Filename": "filename",
+    "UAV ID": "uav_id",
+    "Inspection Date Time": "inspection_datetime",
+    "Safe Clearance Distance (m)": "safe_clearance_distance",
+    "Status": "status",
+}
+
+SOLAR_SORT = {
+    "Newest First": "created",
+    "Report Name": "report_name",
+    "Inspection Site": "inspection_site",
+    "Drone Model": "drone_model",
+    "UAV ID": "uav_id",
+    "Inspection Date Time": "inspection_datetime",
+    "Status": "status",
+}
+
+FULL_CLEARANCE = (0, 200)
 
 
-def reset_filters():
-    st.session_state["uav_filter"] = []
-    st.session_state["status_filter"] = []
-    st.session_state["date_range"] = ()
-    st.session_state["safe_range"] = (0, 200)
-    st.session_state["sort_by"] = ""
-    st.session_state["sort_order"] = ""
+def unique_values(reports, field):
+    return sorted({report[field] for report in reports})
 
 
-def render_filter(uav_ids):
+def reset_filters(defaults):
+    for key, value in defaults.items():
+        st.session_state[key] = value
 
-    with st.expander(
-        "Filters & Sort",
-        expanded=True,
-    ):
+
+def add_dates(params, selected):
+    # While the user has only picked the first date, there is one value.
+    if len(selected) == 2:
+        params["date_from"] = selected[0].isoformat()
+        params["date_to"] = selected[1].isoformat()
+
+
+def render_sorting(prefix, sort_options, defaults):
+    """Return the sort parameters."""
+
+    c1, c2, c3 = st.columns(3)
+
+    sort = c1.selectbox(
+        "Sort by",
+        options=[""] + list(sort_options),
+        key=f"{prefix}_sort_by",
+    )
+    order = c2.radio(
+        "Order",
+        options=["", "Descending", "Ascending"],
+        horizontal=True,
+        key=f"{prefix}_sort_order",
+    )
+    c3.button(
+        "Reset",
+        key=f"{prefix}_reset",
+        use_container_width=True,
+        on_click=reset_filters,
+        args=({
+            **defaults,
+            f"{prefix}_sort_by": "",
+            f"{prefix}_sort_order": "",
+        },),
+    )
+
+    # "Newest First" always means that, whatever the order says.
+    if sort in ("", "Newest First"):
+        return {}
+
+    return {
+        "sort": sort_options[sort],
+        "order": "asc" if order == "Ascending" else "desc",
+    }
+
+
+def render_row_filter(all_reports):
+
+    with st.expander("Filters & Sort", expanded=True):
+
+        search = st.text_input("Search filename", key="row_search")
 
         f1, f2, f3, f4 = st.columns(4)
 
-        # -----------------------------------------
-        # UAV
-        # -----------------------------------------
-        uav_selected = f1.multiselect(
+        uav_ids = f1.multiselect(
             "UAV ID",
-            options=uav_ids,
-            key="uav_filter",
+            options=unique_values(all_reports, "uav_id"),
+            key="row_uav",
         )
-
-        # -----------------------------------------
-        # Status
-        # -----------------------------------------
-        status_selected = f2.multiselect(
-            "Status",
-            options=STATUS_OPTIONS,
-            key="status_filter",
-        )
-
-        # -----------------------------------------
-        # Date
-        # -----------------------------------------
-        date_selected = f3.date_input(
-            "Inspection Date range",
-            value=(),
-            key="date_range",
-        )
-
-        # -----------------------------------------
-        # Safe clearance
-        # -----------------------------------------
-        clearance_distance_selected = f4.slider(
+        statuses = f2.multiselect("Status", options=STATUS_OPTIONS, key="row_status")
+        dates = f3.date_input("Inspection Date range", value=(), key="row_dates")
+        clearance = f4.slider(
             "Safe Clearance Distance (m)",
             min_value=0,
             max_value=200,
-            value=(0, 200),
-            key="safe_range",
+            value=FULL_CLEARANCE,
+            key="row_clearance",
         )
 
-        f7, f8, f9 = st.columns(3)
+        params = render_sorting("row", ROW_SORT, {
+            "row_search": "",
+            "row_uav": [],
+            "row_status": [],
+            "row_dates": (),
+            "row_clearance": FULL_CLEARANCE,
+        })
 
-        # -----------------------------------------
-        # Sorting
-        # -----------------------------------------
-        sorting_criteria = f7.selectbox(
-            "Sort by",
-            options=[""] + SORT_OPTIONS,
-            key="sort_by",
+    params.update(search=search.strip(), uav_id=uav_ids, status=statuses)
+    add_dates(params, dates)
+
+    if clearance != FULL_CLEARANCE:
+        params["clearance_min"], params["clearance_max"] = clearance
+
+    return params
+
+
+def render_solar_filter(all_reports):
+
+    with st.expander("Filters & Sort", expanded=True):
+
+        search = st.text_input(
+            "Search report name or inspection site",
+            key="solar_search",
         )
 
-        # -----------------------------------------
-        # Order
-        # -----------------------------------------
-        order_selected = f8.radio(
-            "Order",
-            options=["", "Descending", "Ascending"],
-            horizontal=True,
-            key="sort_order",
+        f1, f2, f3, f4 = st.columns(4)
+
+        drone_models = f1.multiselect(
+            "Drone Model",
+            options=unique_values(all_reports, "drone_model"),
+            key="solar_drone",
         )
-
-        # -----------------------------------------
-        # Reset
-        # -----------------------------------------
-        f9.button(
-            "Reset",
-            key="report_reset_button",
-            type="secondary",
-            use_container_width=True,
-            on_click=reset_filters,
+        uav_ids = f2.multiselect(
+            "UAV ID",
+            options=unique_values(all_reports, "uav_id"),
+            key="solar_uav",
         )
+        statuses = f3.multiselect(
+            "Status",
+            options=["Uploading"] + STATUS_OPTIONS,
+            key="solar_status",
+        )
+        dates = f4.date_input("Inspection Date range", value=(), key="solar_dates")
 
-    # -----------------------------------------
-    # No clearance filter if full range
-    # -----------------------------------------
-    if clearance_distance_selected == (0, 200):
-        clearance_distance_selected = None
+        params = render_sorting("solar", SOLAR_SORT, {
+            "solar_search": "",
+            "solar_drone": [],
+            "solar_uav": [],
+            "solar_status": [],
+            "solar_dates": (),
+        })
 
-    return (
-        uav_selected,
-        status_selected,
-        date_selected,
-        clearance_distance_selected,
-        sorting_criteria,
-        order_selected,
+    params.update(
+        search=search.strip(),
+        drone_model=drone_models,
+        uav_id=uav_ids,
+        status=statuses,
     )
+    add_dates(params, dates)
 
-
-def filter_reports(
-    df,
-    uavids_selection,
-    status_selection,
-    date_selection,
-    clearance_selection,
-    sorting_selection,
-    order_selection,
-):
-    # -----------------------------------------
-    # Reset
-    # -----------------------------------------
-    # if reset_selection:
-    #     return df.copy()
-
-    filtered_df = df.copy()
-
-    # -----------------------------------------
-    # UAV ID filter
-    # -----------------------------------------
-    if uavids_selection:
-        filtered_df = filtered_df[
-            filtered_df["uav_id"].isin(uavids_selection)
-        ]
-
-    # -----------------------------------------
-    # Status filter
-    # -----------------------------------------
-    if status_selection:
-        filtered_df = filtered_df[
-            filtered_df["status"].isin(status_selection)
-        ]
-
-    # -----------------------------------------
-    # Inspection Date filter
-    # -----------------------------------------
-    if (
-        date_selection
-        and isinstance(date_selection, (tuple, list))
-        and len(date_selection) == 2
-    ):
-        date_start, date_end = date_selection
-
-        inspection_dates = pd.to_datetime(
-            filtered_df["inspection_datetime"]
-        ).dt.date
-
-        filtered_df = filtered_df[
-            (inspection_dates >= date_start)
-            & (inspection_dates <= date_end)
-        ]
-
-    # -----------------------------------------
-    # Clearance Distance filter
-    # -----------------------------------------
-    if (
-        clearance_selection
-        and isinstance(clearance_selection, (tuple, list))
-        and len(clearance_selection) == 2
-    ):
-        clearance_min, clearance_max = clearance_selection
-
-        filtered_df = filtered_df[
-            (
-                filtered_df["safe_clearance_distance"]
-                >= clearance_min
-            )
-            & (
-                filtered_df["safe_clearance_distance"]
-                <= clearance_max
-            )
-        ]
-
-    # -----------------------------------------
-    # Sorting
-    # -----------------------------------------
-    SORT_COLUMNS = {
-        "Inspection Date Time": "inspection_datetime",
-        "Filename": "filename",
-        "Clearance Distance": "safe_clearance_distance",
-        "UAV ID": "uav_id",
-        "Status": "status",
-    }
-
-    if sorting_selection in SORT_COLUMNS:
-
-        sort_column = SORT_COLUMNS[sorting_selection]
-
-        ascending = (
-            order_selection == "Ascending"
-        )
-
-        filtered_df = filtered_df.sort_values(
-            by=sort_column,
-            ascending=ascending,
-        )
-    else:
-        filtered_df = filtered_df.sort_index(ascending=False)
-
-    return filtered_df
+    return params

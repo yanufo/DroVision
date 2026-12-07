@@ -1,78 +1,22 @@
 import streamlit as st
-import pandas as pd
 
-from backend import report_service
-from frontend.components.filters import filter_reports, render_filter
+from frontend import api_client
+from frontend.api_client import ApiError
+from frontend.components.filters import render_row_filter
 from frontend.components.report_table import display_table
+from frontend.components.upload import new_report_dialog
 
-# ============================================================
-# Hide Streamlit Deploy button
-# ============================================================
+st.title("Right-of-Way Inspection")
 
-st.markdown("""
-<style>
-[data-testid="stAppDeployButton"] {
-    display: none;
-}
-</style>
-""", unsafe_allow_html=True)
+if st.button("➕ New Report", type="primary", use_container_width=True):
+    new_report_dialog()
 
-# --------------------------------------------------
-# Load reports
-# --------------------------------------------------
+try:
+    # The unfiltered list provides the choices in the filter panel.
+    filters = render_row_filter(api_client.list_row_reports())
+    reports = api_client.list_row_reports(filters)
+except ApiError as error:
+    st.error(str(error))
+    st.stop()
 
-df = pd.DataFrame(report_service.list_reports())
-
-
-# --------------------------------------------------
-# Get UAV IDs
-# --------------------------------------------------
-
-if not df.empty and "uav_id" in df.columns:
-
-    uav_ids = sorted(
-        df["uav_id"]
-        .dropna()
-        .unique()
-        .tolist()
-    )
-
-else:
-
-    uav_ids = []
-
-
-# --------------------------------------------------
-# Filters
-# --------------------------------------------------
-
-(
-    uavids_selection,
-    status_selection,
-    date_selection,
-    clearance_selection,
-    sorting_selection,
-    order_selection,
-) = render_filter(uav_ids)
-
-
-# --------------------------------------------------
-# Filter reports
-# --------------------------------------------------
-
-filtered_df = filter_reports(
-    df,
-    uavids_selection,
-    status_selection,
-    date_selection,
-    clearance_selection,
-    sorting_selection,
-    order_selection,
-)
-
-
-# --------------------------------------------------
-# Display filtered reports
-# --------------------------------------------------
-
-display_table(filtered_df)
+display_table(reports)

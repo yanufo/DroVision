@@ -24,6 +24,15 @@ st.set_page_config(
     layout="wide",
 )
 
+# Hide the Streamlit Deploy button
+st.markdown("""
+<style>
+[data-testid="stAppDeployButton"] {
+    display: none;
+}
+</style>
+""", unsafe_allow_html=True)
+
 # App's version number
 __version__ = "0.1.0"
 st.sidebar.caption(f"Version {__version__}")
@@ -41,10 +50,17 @@ row_reports = st.Page(
     icon="⚡️",
 )
 
+solar_reports = st.Page(
+    "pages/Solar_report.py",
+    title="Solar Panel Reports",
+    icon="☀️",
+)
+
 
 pg = st.navigation([
     home,
-    row_reports
+    row_reports,
+    solar_reports,
 ])
 
 pg.run()

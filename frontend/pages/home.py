@@ -1,32 +1,28 @@
 import streamlit as st
 
 from frontend.components.drone_model import display_3d_drone
-from frontend.components.upload import show_new_report
 # from frontend.components.usagi_model import display_3d_usagi
 
 # ============================================================
-# Hide Streamlit Deploy button
+# Choose the inspection type
 # ============================================================
-# region Hide Deploy Button
-st.markdown("""
-<style>
-[data-testid="stAppDeployButton"] {
-    display: none;
-}
-</style>
-""", unsafe_allow_html=True)
-
-# endregion
-
-# ============================================================
-# New Report
-# ============================================================
-# region New Report
 st.title("Inspection Report Generation")
 
-show_new_report()
+st.write("Which inspection are you interested in?")
 
-# endregion
+row_column, solar_column = st.columns(2)
+
+with row_column.container(border=True):
+    st.subheader("⚡️ Right-of-Way Inspection")
+    st.write("Check the clearance around power lines from a drone video.")
+    if st.button("Open Right-of-Way", type="primary", use_container_width=True):
+        st.switch_page("pages/Row_report.py")
+
+with solar_column.container(border=True):
+    st.subheader("☀️ Solar Panel Inspection")
+    st.write("Inspect solar panels with mapping and thermal images.")
+    if st.button("Open Solar Panel", type="primary", use_container_width=True):
+        st.switch_page("pages/Solar_report.py")
 
 # ============================================================
 # 3D Drone Viewer

@@ -2,6 +2,7 @@
 # Build script for Drovision
 
 set -e
+cd "$(dirname "$0")/.."
 
 echo "🔨 Drovision Build Script"
 echo "========================"
@@ -30,14 +31,14 @@ echo ""
 
 # Build the image
 echo "🐳 Building Docker image..."
-docker-compose build
+docker compose build
 
 echo ""
 echo "✅ Build complete!"
 echo ""
 echo "To start the application:"
-echo "  docker-compose up -d"
+echo "  docker compose up -d"
 echo ""
 echo "To view logs:"
-echo "  docker-compose logs -f"
+echo "  docker compose logs -f"
 echo ""

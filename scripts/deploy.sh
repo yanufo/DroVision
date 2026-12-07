@@ -2,6 +2,7 @@
 # Deploy script for Drovision
 
 set -e
+cd "$(dirname "$0")/.."
 
 echo "🚀 Drovision Deployment Script"
 echo "=============================="
@@ -58,32 +59,36 @@ case $ACTION in
         if [ "$REBUILD" = true ]; then
             ./scripts/build.sh
         fi
-        docker-compose up -d
+        # Shared with Airflow, so it is not managed by docker compose
+        docker network inspect airflow-network > /dev/null 2>&1 \
+            || docker network create airflow-network
+        docker compose up -d
         
         echo ""
         echo "✅ Application started!"
         echo "   Access at: http://localhost:8501"
-        echo "   View logs: docker-compose logs -f"
+        echo "   API at:    http://localhost:8000"
+        echo "   View logs: docker compose logs -f"
         echo ""
         ;;
         
     stop)
         echo "🛑 Stopping application..."
-        docker-compose down
+        docker compose down
         echo "✅ Application stopped!"
         echo ""
         ;;
         
     restart)
         echo "🔄 Restarting application..."
-        docker-compose restart
+        docker compose restart
         echo "✅ Application restarted!"
         echo ""
         ;;
         
     logs)
         echo "📋 Showing logs (press Ctrl+C to exit)..."
-        docker-compose logs -f
+        docker compose logs -f
         ;;
         
     build)

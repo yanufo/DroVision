@@ -1,0 +1,157 @@
+"""Solar endpoints."""
+
+from datetime import date
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, File, Query, UploadFile
+from fastapi.responses import FileResponse
+
+from backend import solar_service
+from backend.api.schemas import (
+    CreatedReport,
+    DatasetFiles,
+    NewSolarReport,
+    Order,
+    ReportStatus,
+    SolarReport,
+    SolarStatus,
+    SubmitRequest,
+    errors,
+)
+from backend.errors import NotFoundError
+
+router = APIRouter(prefix="/solar/reports", tags=["Solar"])
+
+Dataset = Literal["mapping", "thermal_eo", "thermal_ir"]
+
+SolarSort = Literal[
+    "created",
+    "report_name",
+    "inspection_site",
+    "drone_model",
+    "uav_id",
+    "inspection_datetime",
+    "status",
+]
+
+
+@router.get("", response_model=list[SolarReport])
+def list_reports(
+    search: Annotated[
+        str | None,
+        Query(description="Part of the report name or inspection site"),
+    ] = None,
+    drone_model: Annotated[list[str] | None, Query()] = None,
+    uav_id: Annotated[list[str] | None, Query()] = None,
+    status: Annotated[list[SolarStatus] | None, Query()] = None,
+    date_from: Annotated[date | None, Query(description="Inclusive")] = None,
+    date_to: Annotated[date | None, Query(description="Inclusive")] = None,
+    sort: SolarSort = "created",
+    order: Order = "desc",
+):
+    """Repeat `drone_model`, `uav_id` or `status` to accept several values."""
+    return solar_service.list_reports(
+        search=search,
+        drone_models=drone_model,
+        uav_ids=uav_id,
+        statuses=status,
+        date_from=date_from,
+        date_to=date_to,
+        sort=sort,
+        order=order,
+    )
+
+
+@router.post(
+    "",
+    status_code=201,
+    response_model=CreatedReport,
+    responses=errors(400, 409),
+)
+def create_report(report: NewSolarReport):
+    """Step 1 of 3: reserve the report name. The status is `Uploading`."""
+    return {"id": solar_service.create_report(**report.model_dump())}
+
+
+# Must come before /{report_id}
+@router.get("/statuses", response_model=list[ReportStatus])
+def get_statuses(ids: Annotated[list[int], Query()]):
+    """Only the statuses, for frequent polling. Unknown IDs are left out."""
+    return [
+        {"id": report_id, "status": status}
+        for report_id, status in solar_service.get_statuses(ids).items()
+    ]
+
+
+@router.get("/{report_id}", response_model=SolarReport, responses=errors(404))
+def get_report(report_id: int):
+    return solar_service.get_report(report_id)
+
+
+@router.post(
+    "/{report_id}/datasets/{dataset}/files",
+    response_model=DatasetFiles,
+    responses=errors(400, 404, 409),
+)
+def upload_files(
+    report_id: int,
+    dataset: Dataset,
+    files: Annotated[
+        list[UploadFile],
+        File(description="JPG, PNG or TIFF images, at most 1000 per request"),
+    ],
+):
+    """Step 2 of 3: send the images, in as many requests as you like.
+
+    Filenames are kept and must be unique within a dataset. Sending a file
+    again replaces it, so a failed request can simply be repeated.
+
+    - `mapping`: EO images of the mapping mission
+    - `thermal_eo`: EO images of the thermal mission
+    - `thermal_ir`: IR images of the thermal mission
+    """
+    count = solar_service.add_files(
+        report_id,
+        dataset,
+        [(upload.filename, upload.file) for upload in files],
+    )
+    return {"file_count": count}
+
+
+@router.post(
+    "/{report_id}/submit",
+    status_code=202,
+    response_model=SolarReport,
+    responses=errors(400, 404, 409, 502),
+)
+def submit_report(report_id: int, request: SubmitRequest):
+    """Step 3 of 3: check that all images arrived and start processing.
+
+    Also retries a report with the status `Failed`. If the pipeline cannot be
+    started (502), the images are kept and the report can be submitted again.
+    """
+    expected = request.expected_files
+    solar_service.submit_report(report_id, expected and expected.model_dump())
+    return solar_service.get_report(report_id)
+
+
+@router.get(
+    "/{report_id}/files/report",
+    response_class=FileResponse,
+    responses=errors(404),
+)
+def download_report(report_id: int):
+    """The generated HTML report. 404 until the status is `Completed`."""
+    report = solar_service.get_report(report_id)
+    path = solar_service.find_html_report(report)
+
+    if path is None:
+        raise NotFoundError("The HTML report is not available.")
+
+    return FileResponse(path, filename=f"{report['report_name']}.html")
+
+
+@router.delete("/{report_id}", status_code=204, responses=errors(404, 409))
+def discard_report(report_id: int):
+    """Discard an upload that was never submitted. Frees the report name."""
+    solar_service.discard_report(report_id)

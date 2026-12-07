@@ -1,0 +1,71 @@
+"""In-memory stand-ins for database/solar_queries.py and the Airflow API."""
+
+from datetime import datetime
+
+
+class FakeSolarQueries:
+    def __init__(self):
+        self.rows = {}
+
+    def create_report(self, **values):
+        if any(r["report_name"] == values["report_name"] for r in self.rows.values()):
+            return None
+        report_id = len(self.rows) + 1
+        self.rows[report_id] = {
+            "id": report_id,
+            "status": "Uploading",
+            "error_message": None,
+            "pipeline_run_id": None,
+            "triggered_at": None,
+            "output_path": None,
+            "created_at": datetime(2026, 1, 1),
+            "updated_at": datetime(2026, 1, 1),
+            **values,
+        }
+        return report_id
+
+    def get_report(self, report_id):
+        row = self.rows.get(report_id)
+        return dict(row) if row else None
+
+    def get_reports(self, statuses=None, **filters):
+        self.last_filters = filters
+        return [dict(r) for r in self.rows.values()
+                if not statuses or r["status"] in statuses]
+
+    def get_statuses(self, report_ids):
+        return [{"id": i, "status": self.rows[i]["status"]}
+                for i in report_ids if i in self.rows]
+
+    def claim_for_processing(self, report_id, run_id, triggered_at):
+        row = self.rows[report_id]
+        if row["status"] not in ("Uploading", "Failed"):
+            return False
+        row.update(status="Queued", pipeline_run_id=run_id, triggered_at=triggered_at,
+                   error_message=None, output_path=None)
+        return True
+
+    def update_status(self, report_id, run_id, status, error_message=None, output_path=None):
+        row = self.rows[report_id]
+        if row["pipeline_run_id"] == run_id and row["status"] in ("Queued", "Processing"):
+            row.update(status=status, error_message=error_message, output_path=output_path)
+
+    def delete_unsubmitted(self, report_id):
+        if self.rows[report_id]["status"] != "Uploading":
+            return False
+        del self.rows[report_id]
+        return True
+
+
+class FakeResponse:
+    def __init__(self, status_code, body=None):
+        self.status_code = status_code
+        self.ok = status_code < 400
+        self.body = body
+
+    def json(self):
+        return self.body
+
+    def raise_for_status(self):
+        if not self.ok:
+            raise RuntimeError(f"HTTP {self.status_code}")

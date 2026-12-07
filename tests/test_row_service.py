@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from backend import config, report_service
+from backend import config, row_service
 from backend.errors import DuplicateReportError, ValidationError
 
 NAME = "7_2026-01-02_030405_15"
@@ -18,8 +18,8 @@ def env(tmp_path, monkeypatch):
     fake.queries.has_processing_report.return_value = False
     fake.queries.has_duplicate_report.return_value = False
     fake.queries.create_report.return_value = 1
-    monkeypatch.setattr(report_service, "queries", fake.queries)
-    monkeypatch.setattr(report_service, "airflow", fake.airflow)
+    monkeypatch.setattr(row_service, "queries", fake.queries)
+    monkeypatch.setattr(row_service, "airflow", fake.airflow)
     monkeypatch.setattr(config, "INPUT_DIR", tmp_path / "in")
     monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path / "out")
     config.OUTPUT_DIR.mkdir()
@@ -27,7 +27,7 @@ def env(tmp_path, monkeypatch):
 
 
 def create(**overrides):
-    return report_service.create_report(**{
+    return row_service.create_report(**{
         "uav_id": "7",
         "inspection_dt": datetime(2026, 1, 2, 3, 4, 5),
         "safe_clearance": 15,
@@ -91,7 +91,7 @@ def test_delete_removes_only_this_report(env):
     env.queries.get_all_dag_run_id.return_value = "run-1"
     env.queries.get_all_filename.return_value = NAME
 
-    report_service.delete_report(1)
+    row_service.delete_report(1)
 
     env.airflow.stop_airflow_run.assert_called_once_with(
         dag_id="EGATWorkflowPipeline", dag_run_id="run-1"
@@ -101,14 +101,48 @@ def test_delete_removes_only_this_report(env):
     assert names(config.OUTPUT_DIR) == {f"{other}.mp4"}
 
 
+def test_failed_save_leaves_nothing_behind(env):
+    class BrokenUpload(io.BytesIO):
+        def read(self, *args):
+            raise OSError("disk full")
+
+    with pytest.raises(OSError):
+        create(srt=BrokenUpload())
+
+    env.queries.delete_from_database.assert_called_once_with(1)
+    assert names(config.INPUT_DIR) == set()
+
+
+def report(**paths):
+    return {
+        "filename": "a",
+        "report_path": None,
+        "video_path": None,
+        "debug_path": None,
+        **paths,
+    }
+
+
 def test_zip_reports_missing_files(env):
     (config.OUTPUT_DIR / "a.mp4").write_bytes(b"video")
+    env.queries.get_report_by_id.return_value = report()
 
-    buffer, missing = report_service.build_zip(["a"], ["mp4", "html"])
+    path, missing = row_service.build_zip([1], ["video", "report"])
 
-    assert zipfile.ZipFile(buffer).namelist() == ["a.mp4"]
+    assert zipfile.ZipFile(path).namelist() == ["a.mp4"]
     assert missing == ["a.html"]
+    path.unlink()
 
 
-def test_missing_file_path_returns_none(env):
-    assert report_service.get_report_file({"debug_path": None}, "debug") is None
+def test_recorded_path_wins_over_output_directory(env, tmp_path):
+    recorded = tmp_path / "elsewhere.mp4"
+    recorded.touch()
+    (config.OUTPUT_DIR / "a.mp4").touch()
+
+    assert row_service.find_report_file(
+        report(video_path=str(recorded)), "video"
+    ) == recorded
+
+
+def test_missing_file_returns_none(env):
+    assert row_service.find_report_file(report(), "debug") is None

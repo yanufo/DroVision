@@ -1,79 +1,115 @@
 # DroVision - Drone Inspection System
 
-A Streamlit-based application for managing drone inspection reports.
+Submits drone inspections to the processing pipelines and shows their reports.
+Two inspection types are supported: **Right-of-Way** and **Solar Panel**.
+
+- [docs/architecture.md](docs/architecture.md): workflows, status tracking, database, adding an inspection type
+- [docs/api.md](docs/api.md): the HTTP API, for frontend developers
 
 ## Project Structure
 
 ```
-├── frontend/            # Streamlit UI
-│   ├── app.py           # Entrypoint and navigation
-│   ├── pages/           # One file per page
-│   ├── components/      # Upload form, report table, filters, dialogs, 3D viewers
-│   └── assets/          # Images and 3D models
-├── backend/             # Business logic, no UI code
-│   ├── report_service.py  # Public interface: list, create, delete, files
-│   ├── storage.py       # Reads and writes inspection files
-│   ├── airflow.py       # Airflow API client
-│   ├── config.py        # Settings
-│   └── errors.py        # Errors with user-facing messages
-├── database/            # MySQL schema, connection and queries
+├── frontend/              # Streamlit UI, a client of the HTTP API
+│   ├── app.py             # Entrypoint and navigation
+│   ├── api_client.py      # The only code that talks to the backend
+│   ├── pages/             # One file per page
+│   ├── components/        # Upload forms, tables, filters, dialogs, 3D viewers
+│   └── assets/            # Images and 3D models
+├── backend/
+│   ├── api/               # FastAPI app, endpoints and schemas
+│   ├── row_service.py     # Right-of-Way operations
+│   ├── solar_service.py   # Solar operations
+│   ├── status_sync.py     # Follows Solar runs in Airflow
+│   ├── storage.py         # Reads and writes inspection files
+│   ├── airflow.py         # Airflow API client
+│   ├── config.py          # Settings
+│   └── errors.py          # Errors with user-facing messages
+├── database/              # Connection, queries, init.sql and migrations
+├── docs/
 ├── tests/
-├── config/              # config.yml and .env (.env is not committed)
-├── scripts/             # build.sh and deploy.sh
+├── config/                # config.yml and .env (.env is not committed)
+├── scripts/               # build.sh, deploy.sh and mock_airflow.py
 ├── Dockerfile
 └── docker-compose.yml
 ```
 
-### Layers
-
-Dependencies go one way: **frontend → backend → database**.
-
-- `frontend` calls `backend.report_service`. It never runs SQL, touches inspection files or calls Airflow.
-- `backend` never imports Streamlit.
-- `database` imports neither of the others.
-
-`tests/test_layers.py` enforces this. New API endpoints should live outside
-`frontend` (for example in `backend/api/`) and call the same
-`backend.report_service` functions as the UI.
-
-## Quick Start
-
-### Development
+## Development (Ubuntu)
 
 ```bash
-# Build and start
+cp .env.example config/.env      # first time only, then edit the passwords
 ./scripts/build.sh
 ./scripts/deploy.sh start
-
-# Or use docker-compose directly
-docker-compose up --build -d
 ```
+
+Open `http://localhost:8501`.
 
 To run without Docker, with a reachable MySQL and the `/data` folders in place:
 
 ```bash
 pip install -r requirements.txt
-PYTHONPATH=. streamlit run frontend/app.py
+uvicorn backend.api.main:app --port 8000
+PYTHONPATH=. streamlit run frontend/app.py      # in a second terminal
 ```
 
-Run the tests with `python -m pytest` from the repository root.
+The UI expects the API at `http://localhost:8000`; set `API_URL` to change that.
 
-### Production Deployment
+## Testing
 
-1. Copy deployment package to target machine:
+Run `python -m pytest` from the repository root. It needs no database or Airflow.
+
+The database tests are skipped unless they get a **throwaway** MySQL server,
+because they delete `row_database`:
+
+```bash
+docker run -d --name test-mysql -p 3399:3306 -e MYSQL_ROOT_PASSWORD=test -e MYSQL_DATABASE=row_database mysql:8.0
+TEST_DB_HOST=127.0.0.1 TEST_DB_PORT=3399 TEST_DB_PASSWORD=test python -m pytest
+docker rm -fv test-mysql
+```
+
+### Without the external pipelines
+
+**Solar:** `scripts/mock_airflow.py` plays Airflow and both Solar DAGs. Use the
+same folder as `directories.solar`:
+
+```bash
+python3 scripts/mock_airflow.py --solar-dir /data/solar --port 8082
+```
+
+Set these for the API, then submit a report in the UI. It completes in about a minute.
+
+```
+AIRFLOW_URL=http://localhost:8082
+SOLAR_PROCESSING_DAG_ID=MockSolarProcessing
+```
+
+If the API runs in Docker, `localhost` is the container. Use an address of the
+host there. A report name containing `failfirst` or `failsecond` fails once, so
+that "Try again" can be tested.
+
+**Right-of-Way:** submit a report, put an `.mp4` and `.html` with its filename in
+`directories.output`, and set its `status` to `Completed` in the `reports` table.
+
+## Deployment (Windows with WSL2 and Docker Engine)
+
+1. On Ubuntu, after building, save the images:
    ```bash
-   docker save drovision-drovision-app -o drovision-app.tar
-   scp drovision-app.tar user@target:/opt/drovision/
-   scp config/ user@target:/opt/drovision/
-   scp docker-compose.yml user@target:/opt/drovision/
+   docker save drovision-drovision-app drovision-mysql -o drovision.tar
    ```
 
-2. On target machine:
+2. Copy `drovision.tar`, `docker-compose.yml`, `config/` and `scripts/` into one
+   folder inside WSL, for example `~/drovision`.
+
+3. In the WSL terminal, in that folder:
    ```bash
-   docker load -i drovision-app.tar
-   cd /opt/drovision
+   docker load -i drovision.tar
    ./scripts/deploy.sh start
    ```
+
+Database changes are applied when the API starts. Back up the database before an
+update.
+
+The UI is at `http://localhost:8501`. The API is at `http://localhost:8000`, only
+on the same machine because it has no authentication.
 
 ## Configuration
 
@@ -84,17 +120,26 @@ Copy `.env.example` to `config/.env` and update:
 - `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` - Database connection
 - `DB_PORT` - Database port (default 3306)
 - `MYSQL_ROOT_PASSWORD`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD` - MySQL container setup
-- `AIRFLOW_URL`, `AIRFLOW_API_USER`, `AIRFLOW_API_PASSWORD` - Airflow integration (optional)
+- `AIRFLOW_URL`, `AIRFLOW_API_USER`, `AIRFLOW_API_PASSWORD` - Airflow 2 REST API. Must be reachable from the API container
+- `SOLAR_PREPROCESSING_DAG_ID` - The Solar DAG to trigger (default `SolarPreprocessingPipeline`)
+- `SOLAR_PROCESSING_DAG_ID` - The Solar DAG that follows it. Set it, so that its failures are noticed at once
+- `SOLAR_TIMEOUT_HOURS` - Give up waiting for the second DAG's report (default 24)
+- `STATUS_SYNC_SECONDS` - How often Solar runs are checked (default 15)
 
 ### Application Config (config/config.yml)
 
-- `directories.input` - Where uploads are saved for Airflow
-- `directories.output` - Where Airflow writes finished reports
+- `directories.input` - Where Right-of-Way uploads are saved for Airflow
+- `directories.output` - Where Airflow writes finished Right-of-Way reports
+- `directories.solar` - One folder per Solar report. Airflow needs write access
+- `solar_layout` - Folder names inside a Solar report, and the pattern of the HTML report
+
+Docker mounts `/data` and `/home` into the API container. Other locations need a
+volume in `docker-compose.yml`.
 
 ## Tech Stack
 
 - **Frontend**: Streamlit
-- **Backend**: Python 3.12
+- **Backend**: Python 3.12, FastAPI
 - **Database**: MySQL 8.0
 - **Compilation**: Nuitka (for source code protection)
 - **Deployment**: Docker & Docker Compose

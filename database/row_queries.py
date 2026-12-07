@@ -1,20 +1,56 @@
 from database.connection import get_connection
+from database.filters import Filter, order_by
 
 
-def get_all_reports():
+SORT_COLUMNS = {
+    "created": "id",
+    "filename": "filename",
+    "uav_id": "uav_id",
+    "inspection_datetime": "inspection_datetime",
+    "safe_clearance_distance": "safe_clearance_distance",
+    "status": "status",
+}
+
+
+def get_reports(
+    search=None,
+    uav_ids=None,
+    statuses=None,
+    date_from=None,
+    date_to=None,
+    clearance_min=None,
+    clearance_max=None,
+    sort="created",
+    order="desc",
+):
+    where = Filter()
+    where.add_search(["filename"], search)
+    where.add_any_of("uav_id", uav_ids)
+    where.add_any_of("status", statuses)
+    where.add_dates("inspection_datetime", date_from, date_to)
+    where.add("safe_clearance_distance >= %s", clearance_min)
+    where.add("safe_clearance_distance <= %s", clearance_max)
+
     conn = get_connection()
     cursor = conn.cursor(dictionary=True)
 
-    cursor.execute("""
+    cursor.execute(
+        f"""
         SELECT
             id,
             filename,
             uav_id,
             inspection_datetime,
             safe_clearance_distance,
-            status
+            status,
+            created_at,
+            updated_at
         FROM row_database.reports
-    """)
+        {where.where()}
+        {order_by(SORT_COLUMNS, sort, order, "id")}
+        """,
+        tuple(where.params),
+    )
 
     reports = cursor.fetchall()
 
@@ -71,6 +107,8 @@ def get_report_by_id(report_id):
             r.inspection_datetime,
             r.safe_clearance_distance,
             r.status,
+            r.created_at,
+            r.updated_at,
             rf.report_path,
             rf.video_path,
             rf.debug_path

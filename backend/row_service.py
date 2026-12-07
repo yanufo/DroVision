@@ -1,27 +1,36 @@
-"""Report operations.
+"""Right-of-Way report operations, called by backend/api/row.py.
 
-This is the backend's public interface: the Streamlit frontend calls these
-functions, and future API endpoints should call the same ones.
+The Airflow DAG starts when the .dropbox file appears. From then on it writes
+status, dag_run_id and the output paths to MySQL itself.
 """
 
 from datetime import datetime
 
 from backend import airflow, config, storage
-from backend.errors import DuplicateReportError, ValidationError
-from database import queries
+from backend.errors import DuplicateReportError, NotFoundError, ValidationError
+from database import row_queries as queries
 
 
 # ==================================================
 # READ
 # ==================================================
 
-def list_reports():
-    return queries.get_all_reports()
+OUTPUT_EXTENSIONS = {"report": "html", "video": "mp4"}
+
+
+def list_reports(**filters):
+    """filters are the arguments of row_queries.get_reports()."""
+    return queries.get_reports(**filters)
 
 
 def get_report(report_id):
-    """Return the report with its output file paths, or None."""
-    return queries.get_report_by_id(report_id)
+    """Return the report with its output file paths. Raises NotFoundError."""
+    report = queries.get_report_by_id(report_id)
+
+    if report is None:
+        raise NotFoundError("Report not found.")
+
+    return report
 
 
 def get_statuses(report_ids):
@@ -85,7 +94,14 @@ def create_report(uav_id, inspection_dt, safe_clearance, video, srt):
         status=status,
     )
 
-    storage.save_input_files(filename, video, srt)
+    try:
+        storage.save_input_files(filename, video, srt)
+    except Exception:
+        # Otherwise the report would stay "Processing" forever and make every
+        # later report "Queued".
+        queries.delete_from_database(report_id)
+        storage.delete_input_files(filename)
+        raise
 
     return report_id
 
@@ -116,26 +132,39 @@ def delete_report(report_id):
 # FILES
 # ==================================================
 
-def get_report_file(report, kind):
-    """Return the bytes of a file recorded for a report, or None if missing.
+def find_report_file(report, kind):
+    """Return the Path of an output file, or None if missing.
 
     report comes from get_report(); kind is "report", "video" or "debug".
     """
-    return storage.read_file(report[f"{kind}_path"])
+    path = storage.find_file(report[f"{kind}_path"])
+
+    if path is None and kind in OUTPUT_EXTENSIONS:
+        path = storage.find_file(
+            config.OUTPUT_DIR / f"{report['filename']}.{OUTPUT_EXTENSIONS[kind]}"
+        )
+
+    return path
 
 
-def get_output_file(filename, extension):
-    """Return the bytes of one output file ("mp4" or "html"), or None."""
-    return storage.read_output_file(f"{filename}.{extension}")
-
-
-def build_zip(filenames, extensions):
+def build_zip(report_ids, kinds):
     """Zip the output files of several reports.
 
-    Returns (zip buffer, names of files that could not be found).
+    Returns (path of a temporary zip file, names of files that were not found).
     """
-    return storage.zip_output_files(
-        f"{filename}.{extension}"
-        for filename in filenames
-        for extension in extensions
-    )
+    found = []
+    missing = []
+
+    for report_id in report_ids:
+        report = get_report(report_id)
+
+        for kind in kinds:
+            name = f"{report['filename']}.{OUTPUT_EXTENSIONS[kind]}"
+            path = find_report_file(report, kind)
+
+            if path is None:
+                missing.append(name)
+            else:
+                found.append((path, name))
+
+    return storage.zip_files(found), missing

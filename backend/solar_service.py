@@ -1,0 +1,215 @@
+"""Solar report operations, called by backend/api/solar.py.
+
+A report is created, receives its images in any number of uploads and is then
+submitted. Only submit_report() starts the pipeline. backend/status_sync.py
+follows the run from there.
+"""
+
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+
+from backend import airflow, config, storage
+from backend.errors import (
+    DuplicateReportError,
+    NotFoundError,
+    PipelineError,
+    ReportStateError,
+    ValidationError,
+)
+from database import solar_queries as queries
+
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
+
+
+# ==================================================
+# READ
+# ==================================================
+
+def list_reports(**filters):
+    """filters are the arguments of solar_queries.get_reports()."""
+    return queries.get_reports(**filters)
+
+
+def get_report(report_id):
+    report = queries.get_report(report_id)
+
+    if report is None:
+        raise NotFoundError("Report not found.")
+
+    return report
+
+
+def get_statuses(report_ids):
+    """Return {report id: status}."""
+    return {row["id"]: row["status"] for row in queries.get_statuses(report_ids)}
+
+
+def find_html_report(report):
+    """Return the Path of the generated HTML report, or None."""
+    return storage.find_file(report["output_path"])
+
+
+# ==================================================
+# CREATE AND UPLOAD
+# ==================================================
+
+def create_report(
+    report_name,
+    uav_id,
+    inspection_datetime,
+    drone_model,
+    inspection_site,
+):
+    """Reserve the report name and its folder. Returns the report ID."""
+
+    # The name becomes a folder name, so nothing else may get through.
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", report_name):
+        raise ValidationError(
+            "The report name may only contain letters, digits, '_' and '-', "
+            "and must start with a letter or digit (at most 100 characters)."
+        )
+
+    report_id = queries.create_report(
+        report_name=report_name,
+        uav_id=uav_id,
+        inspection_datetime=inspection_datetime,
+        drone_model=drone_model,
+        inspection_site=inspection_site,
+        input_path=str(storage.solar_report_dir(report_name)),
+    )
+
+    if report_id is None:
+        raise DuplicateReportError("A report with this name already exists.")
+
+    try:
+        storage.create_solar_dirs(report_name)
+    except FileExistsError as error:
+        queries.delete_unsubmitted(report_id)
+        raise DuplicateReportError(
+            "A folder with this report name already exists."
+        ) from error
+    except OSError:
+        queries.delete_unsubmitted(report_id)
+        raise
+
+    return report_id
+
+
+def check_filename(filename):
+    valid = (
+        filename
+        and len(filename.encode()) <= 200
+        and not filename.startswith(".")
+        and not re.search(r'[/\\\x00-\x1f]', filename)
+        and Path(filename).suffix.lower() in IMAGE_EXTENSIONS
+    )
+
+    if not valid:
+        raise ValidationError(
+            f"'{filename}' is not an accepted image. Use a plain file name ending "
+            f"in {', '.join(sorted(IMAGE_EXTENSIONS))}."
+        )
+
+
+def add_files(report_id, dataset, files):
+    """Save (filename, binary file object) pairs. Returns the dataset's file count.
+
+    A file that was already uploaded is replaced, so clients can retry.
+    """
+
+    report = get_report(report_id)
+
+    if report["status"] != "Uploading":
+        raise ReportStateError("Files can only be added before submitting the report.")
+
+    for filename, _ in files:
+        check_filename(filename)
+
+    for filename, source in files:
+        storage.save_solar_file(report["report_name"], dataset, filename, source)
+
+    return storage.count_solar_files(report["report_name"])[dataset]
+
+
+def discard_report(report_id):
+    """Delete a report that was never submitted, with its images."""
+
+    report = get_report(report_id)
+
+    if not queries.delete_unsubmitted(report_id):
+        raise ReportStateError("A submitted report cannot be discarded.")
+
+    storage.delete_solar_dir(report["report_name"])
+
+
+# ==================================================
+# SUBMIT
+# ==================================================
+
+def make_metadata(report):
+    """Content of report_metadata.json, exactly as the Solar pipeline expects it."""
+    return {
+        "drone_model": report["drone_model"],
+        "UAV_ID": report["uav_id"],
+        "report_name": report["report_name"],
+        "inspection_site": report["inspection_site"],
+        "inspection_datetime": report["inspection_datetime"].strftime("%Y-%m-%d_%H%M%S"),
+        "inspection_scope": {
+            "mapping": "True",
+            "thermal": "True",
+        },
+    }
+
+
+def check_files(report, expected_files):
+    counts = storage.count_solar_files(report["report_name"])
+
+    for dataset, count in counts.items():
+        if count == 0:
+            raise ValidationError(f"The dataset '{dataset}' has no images.")
+
+    if expected_files is None:
+        # A retry: the files were checked the first time and cannot change.
+        if report["status"] == "Uploading":
+            raise ValidationError("Please state the expected number of files.")
+    elif counts != expected_files:
+        details = ", ".join(
+            f"{dataset}: {count} of {expected_files.get(dataset, 0)}"
+            for dataset, count in counts.items()
+        )
+        raise ValidationError(f"The upload is incomplete ({details}).")
+
+
+def submit_report(report_id, expected_files=None):
+    """Check the upload, write the metadata and start the pipeline.
+
+    expected_files is {dataset: number of files}. It is optional when
+    retrying a failed report.
+    """
+
+    report = get_report(report_id)
+
+    if report["status"] not in ("Uploading", "Failed"):
+        raise ReportStateError("The report has already been submitted.")
+
+    check_files(report, expected_files)
+    storage.write_solar_metadata(report["report_name"], make_metadata(report))
+
+    # Whole seconds, because MySQL would round to them, possibly upwards.
+    now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+    run_id = f"drovision-solar-{report_id}-{now:%Y%m%dT%H%M%S}"
+
+    if not queries.claim_for_processing(report_id, run_id, now):
+        raise ReportStateError("The report has already been submitted.")
+
+    try:
+        # If the outcome is unknown, status_sync looks for the run.
+        airflow.trigger_run(
+            config.SOLAR_PREPROCESSING_DAG_ID,
+            run_id,
+            {"report_name": report["report_name"]},
+        )
+    except PipelineError as error:
+        queries.update_status(report_id, run_id, "Failed", str(error))
+        raise

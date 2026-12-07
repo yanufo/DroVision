@@ -3,7 +3,8 @@ import base64
 import streamlit as st
 import streamlit.components.v1 as components
 
-from backend import report_service
+from frontend import api_client
+from frontend.api_client import ApiError
 
 
 def format_mmss(seconds: int) -> str:
@@ -102,10 +103,14 @@ def preview_dialog(report_id):
 
     inject_preview_drawer_css()
 
-    report = report_service.get_report(report_id)
-
-    if report is None:
-        st.error("Report not found.")
+    try:
+        report = api_client.get_row_report(report_id)
+        files = {
+            kind: api_client.get_row_file(report_id, kind)
+            for kind in ("report", "video", "debug")
+        }
+    except ApiError as error:
+        st.error(str(error))
         return
 
     st.caption(report["filename"])
@@ -116,7 +121,7 @@ def preview_dialog(report_id):
 
     with tab_report:
 
-        html_bytes = report_service.get_report_file(report, "report")
+        html_bytes = files["report"]
 
         if html_bytes is not None:
 
@@ -190,7 +195,7 @@ def preview_dialog(report_id):
 
     with tab_video:
 
-        video_bytes = report_service.get_report_file(report, "video")
+        video_bytes = files["video"]
 
         if video_bytes is not None:
 
@@ -209,7 +214,7 @@ def preview_dialog(report_id):
 
     with tab_video_debug:
 
-        video_bytes = report_service.get_report_file(report, "debug")
+        video_bytes = files["debug"]
 
         if video_bytes is not None:
 

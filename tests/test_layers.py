@@ -1,4 +1,4 @@
-"""Dependencies must go one way: frontend -> backend -> database."""
+"""The frontend only uses the HTTP API. The backend uses the database, never the reverse."""
 
 import ast
 from pathlib import Path
@@ -8,7 +8,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 
 FORBIDDEN = {
-    "frontend": {"database", "mysql", "requests"},
+    "frontend": {"backend", "database", "mysql"},
     "backend": {"frontend", "streamlit", "mysql"},
     "database": {"frontend", "backend", "streamlit"},
 }

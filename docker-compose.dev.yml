@@ -1,0 +1,31 @@
+# Development only, merged on top of docker-compose.yml by:
+#   ./scripts/deploy.sh dev
+# The source folders are mounted over the image's code and reload on save, so
+# code changes need no rebuild (only a requirements.txt change does).
+# Not part of a deployment: copy only docker-compose.yml to the site.
+
+services:
+  drovision-app:
+    volumes:
+      - ./frontend:/app/frontend
+      - ./.streamlit:/app/.streamlit
+    entrypoint:
+      - streamlit
+      - run
+      - /app/frontend/app.py
+      - --server.port=8501
+      - --server.address=0.0.0.0
+      - --server.runOnSave=true
+
+  drovision-api:
+    volumes:
+      - ./backend:/app/backend
+      - ./database:/app/database
+    entrypoint:
+      - uvicorn
+      - backend.api.main:app
+      - --host=0.0.0.0
+      - --port=8000
+      - --reload
+      - --reload-dir=/app/backend
+      - --reload-dir=/app/database

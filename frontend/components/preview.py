@@ -46,24 +46,9 @@ def inject_preview_drawer_css():
     )
 
 
-DARK_REPORT_CSS = """
-<style>
-    body {
-        color: #f1f1f1 !important;
-        background-color: #1e1e1e !important;
-    }
-
-    p, div, span, td, th, li {
-        color: #f1f1f1 !important;
-    }
-
-    h1, h2, h3, h4, h5, h6 {
-        color: #ffffff !important;
-    }
-</style>
-"""
-
-LIGHT_REPORT_CSS = """
+# Reports are always shown as a white page with dark text, also when the app
+# is in dark mode, so that the text keeps enough contrast.
+REPORT_CSS = """
 <style>
     body {
         color: #222222 !important;
@@ -82,17 +67,16 @@ LIGHT_REPORT_CSS = """
 
 
 def themed_html(html_bytes):
-    """Decode an HTML report and make its text readable in the app's theme.
+    """Decode an HTML report and show it on a white page in either app theme.
 
     Shared by the Right-of-Way and Solar previews.
     """
     html = html_bytes.decode("utf-8", errors="replace")
-    css = DARK_REPORT_CSS if st.context.theme.type == "dark" else LIGHT_REPORT_CSS
 
     if "</head>" in html:
-        return html.replace("</head>", css + "</head>", 1)
+        return html.replace("</head>", REPORT_CSS + "</head>", 1)
 
-    return css + html
+    return REPORT_CSS + html
 
 
 def video_player(video_bytes):

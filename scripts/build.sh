@@ -1,8 +1,27 @@
 #!/bin/bash
 # Build script for Drovision
+#
+#   ./scripts/build.sh            development image: plain .py modules, fast
+#   ./scripts/build.sh --release  release image for export: modules compiled with Nuitka, slow
 
 set -e
 cd "$(dirname "$0")/.."
+
+COMPILE=false
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --release)
+            COMPILE=true
+            shift
+            ;;
+        *)
+            echo "Unknown option: $1"
+            echo "Usage: $0 [--release]"
+            exit 1
+            ;;
+    esac
+done
 
 echo "🔨 Drovision Build Script"
 echo "========================"
@@ -30,11 +49,19 @@ echo "📋 Configuration check passed!"
 echo ""
 
 # Build the image
-echo "🐳 Building Docker image..."
-docker compose build
+if [ "$COMPILE" = true ]; then
+    echo "🐳 Building release Docker image (compiling with Nuitka, this takes a while)..."
+else
+    echo "🐳 Building development Docker image (not compiled; use --release for export)..."
+fi
+docker compose build --build-arg COMPILE="$COMPILE"
 
 echo ""
-echo "✅ Build complete!"
+if [ "$COMPILE" = true ]; then
+    echo "✅ Build complete! Release image (compiled), ready for docker save."
+else
+    echo "✅ Build complete! Development image (NOT compiled, do not export)."
+fi
 echo ""
 echo "To start the application:"
 echo "  docker compose up -d"

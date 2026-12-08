@@ -3,6 +3,10 @@
 # =========================
 FROM python:3.12.3 AS builder
 
+# true: compile the modules with Nuitka (release images for export, slow).
+# false: ship them as plain .py (development, fast). See scripts/build.sh --release.
+ARG COMPILE=false
+
 WORKDIR /build
 
 RUN apt-get update && apt-get install -y \
@@ -11,31 +15,37 @@ RUN apt-get update && apt-get install -y \
     patchelf \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy application source code and dependencies
-COPY . .
+# Dependencies first, so that a code change does not reinstall them
+COPY requirements.txt .
 
-# Install all application dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Install Nuitka
-RUN pip install --no-cache-dir nuitka
+RUN if [ "$COMPILE" = "true" ]; then pip install --no-cache-dir nuitka; fi
+
+# Copy application source code
+COPY . .
 
 
 # =========================
-# Compile application modules (protected source code)
+# Application modules (compiled for release builds)
 # =========================
 
-# Every module in these folders is compiled, so new files need no changes here.
+# Every module in these folders is included, so new files need no changes here.
 # frontend/app.py and frontend/pages stay as source: Streamlit runs them as scripts.
 # The .pyi stubs Nuitka writes list every function name, so they are deleted.
 RUN set -e; \
     for module in $(find backend database frontend/components frontend/paths.py frontend/api_client.py \
         -name "*.py" ! -name "__init__.py"); do \
-        python -m nuitka \
-            --module \
-            --remove-output \
-            --output-dir="/build/compiled/$(dirname "$module")" \
-            "$module"; \
+        if [ "$COMPILE" = "true" ]; then \
+            python -m nuitka \
+                --module \
+                --remove-output \
+                --output-dir="/build/compiled/$(dirname "$module")" \
+                "$module"; \
+        else \
+            mkdir -p "/build/compiled/$(dirname "$module")"; \
+            cp "$module" "/build/compiled/$module"; \
+        fi; \
     done; \
     for package in backend backend/api database frontend frontend/components; do \
         touch "/build/compiled/$package/__init__.py"; \
@@ -58,6 +68,11 @@ FROM mysql:8.0 AS mysql-db
 
 FROM python:3.12.3-slim AS app
 
+# Check before export:
+#   docker image inspect -f '{{ index .Config.Labels "drovision.compiled" }}' drovision-drovision-app
+ARG COMPILE=false
+LABEL drovision.compiled=$COMPILE
+
 WORKDIR /app
 
 ENV PYTHONPATH=/app
@@ -78,7 +93,7 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
 
 # =========================
-# Compiled modules (protected)
+# Application modules (compiled in release builds)
 # =========================
 
 COPY --from=builder /build/compiled/ /app/

@@ -34,7 +34,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # App's version number
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 st.sidebar.caption(f"Version {__version__}")
 
 

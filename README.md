@@ -31,18 +31,28 @@ Two inspection types are supported: **Right-of-Way** and **Solar Panel**.
 ├── config/                # config.yml and .env (.env is not committed)
 ├── scripts/               # build.sh, deploy.sh and mock_airflow.py
 ├── Dockerfile
-└── docker-compose.yml
+├── docker-compose.yml
+└── docker-compose.dev.yml # development only: source mounted, reload on save
 ```
 
 ## Development (Ubuntu)
 
 ```bash
 cp .env.example config/.env      # first time only, then edit the passwords
-./scripts/build.sh
-./scripts/deploy.sh start
+./scripts/deploy.sh dev
 ```
 
 Open `http://localhost:8501`.
+
+`deploy.sh dev` mounts `frontend/`, `backend/` and `database/` into the
+containers: Streamlit reruns and the API restarts when a file is saved, so code
+changes need no rebuild. Only a change to `requirements.txt` or the `Dockerfile`
+rebuilds the image (the next `deploy.sh dev` does it). `./scripts/deploy.sh start`
+goes back to running the code inside the image.
+
+`./scripts/build.sh` builds a development image: the modules stay plain `.py`
+files, so the build is quick. Only images for export are compiled with Nuitka
+(`./scripts/build.sh --release`, see Deployment).
 
 To run without Docker, with a reachable MySQL and the `/data` folders in place:
 
@@ -93,10 +103,15 @@ that "Try again" can be tested.
 
 ## Deployment (Windows with WSL2 and Docker Engine)
 
-1. On Ubuntu, after building, save the images:
+1. On Ubuntu, build the release image (compiled with Nuitka, this takes a
+   while), check that it is compiled, and save the images:
    ```bash
+   ./scripts/build.sh --release
+   docker image inspect -f '{{ index .Config.Labels "drovision.compiled" }}' drovision-drovision-app   # must print true
    docker save drovision-drovision-app drovision-mysql -o drovision.tar
    ```
+   A plain `./scripts/build.sh` image is not compiled and contains the source
+   code: do not export it.
 
 2. Copy `drovision.tar`, `docker-compose.yml`, `config/` and `scripts/` into one
    folder inside WSL, for example `~/drovision`.
@@ -159,7 +174,7 @@ After changing the network, run `docker compose up -d` (or `deploy.sh start`).
 - **Frontend**: Streamlit
 - **Backend**: Python 3.12, FastAPI
 - **Database**: MySQL 8.0
-- **Compilation**: Nuitka (for source code protection)
+- **Compilation**: Nuitka (release images only, for source code protection)
 - **Deployment**: Docker & Docker Compose
 
 ## License

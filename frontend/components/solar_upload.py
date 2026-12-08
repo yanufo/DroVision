@@ -85,9 +85,6 @@ def folder_uploader(dataset, label, fk):
 def find_problem(parameters, datasets):
     """Return a message if the form is incomplete, else None."""
 
-    if not all(parameters.values()):
-        return "Please fill in all inspection information."
-
     for dataset, uploads in datasets.items():
 
         if not uploads:
@@ -101,6 +98,9 @@ def find_problem(parameters, datasets):
                 f"'{DATASETS[dataset]}' contains several files called "
                 f"{repeated[0]}. File names must be unique."
             )
+
+    if not all(parameters.values()):
+        return "Please fill in all inspection information."
 
     return None
 
@@ -151,6 +151,16 @@ def new_solar_report_dialog():
 
     fk = st.session_state.setdefault("solar_form_key", 0)
 
+    st.write("### Inspection Images")
+
+    st.markdown(HIDE_FILE_CHIPS, unsafe_allow_html=True)
+
+    with st.container(key="solar_folders"):
+        datasets = {
+            dataset: folder_uploader(dataset, label, fk)
+            for dataset, label in DATASETS.items()
+        }
+
     st.write("### Inspection Information")
 
     col1, col2 = st.columns(2)
@@ -171,16 +181,6 @@ def new_solar_report_dialog():
             value=None,
             key=f"solar_dt_{fk}",
         )
-
-    st.write("### Inspection Images")
-
-    st.markdown(HIDE_FILE_CHIPS, unsafe_allow_html=True)
-
-    with st.container(key="solar_folders"):
-        datasets = {
-            dataset: folder_uploader(dataset, label, fk)
-            for dataset, label in DATASETS.items()
-        }
 
     st.divider()
 

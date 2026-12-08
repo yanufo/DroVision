@@ -14,7 +14,7 @@ REBUILD=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
-        start|stop|restart|logs|build)
+        start|dev|stop|restart|logs|build)
             ACTION=$1
             shift
             ;;
@@ -24,11 +24,28 @@ while [[ $# -gt 0 ]]; do
             ;;
         *)
             echo "Unknown option: $1"
-            echo "Usage: $0 {start|stop|restart|logs|build} [--rebuild]"
+            echo "Usage: $0 {start|dev|stop|restart|logs|build} [--rebuild]"
             exit 1
             ;;
     esac
 done
+
+# The Docker networks the stack joins
+check_networks() {
+    # Shared with Airflow, so it is not managed by docker compose
+    docker network inspect airflow-network > /dev/null 2>&1 \
+        || docker network create airflow-network
+    # Airflow's own network. Its docker compose project creates it, so it is
+    # never created here.
+    AIRFLOW_NETWORK_NAME="${AIRFLOW_NETWORK:-$(grep -s '^AIRFLOW_NETWORK=' .env | cut -d= -f2-)}"
+    AIRFLOW_NETWORK_NAME="${AIRFLOW_NETWORK_NAME:-airflow_default}"
+    if ! docker network inspect "$AIRFLOW_NETWORK_NAME" > /dev/null 2>&1; then
+        echo "❌ Error: Docker network '$AIRFLOW_NETWORK_NAME' not found."
+        echo "   Start Airflow first, or set AIRFLOW_NETWORK to the name of its network"
+        echo "   (see: docker network ls)."
+        exit 1
+    fi
+}
 
 # Check required files
 check_requirements() {
@@ -59,21 +76,9 @@ case $ACTION in
         if [ "$REBUILD" = true ]; then
             ./scripts/build.sh
         fi
-        # Shared with Airflow, so it is not managed by docker compose
-        docker network inspect airflow-network > /dev/null 2>&1 \
-            || docker network create airflow-network
-        # Airflow's own network. Its docker compose project creates it, so it is
-        # never created here.
-        AIRFLOW_NETWORK_NAME="${AIRFLOW_NETWORK:-$(grep -s '^AIRFLOW_NETWORK=' .env | cut -d= -f2-)}"
-        AIRFLOW_NETWORK_NAME="${AIRFLOW_NETWORK_NAME:-airflow_default}"
-        if ! docker network inspect "$AIRFLOW_NETWORK_NAME" > /dev/null 2>&1; then
-            echo "❌ Error: Docker network '$AIRFLOW_NETWORK_NAME' not found."
-            echo "   Start Airflow first, or set AIRFLOW_NETWORK to the name of its network"
-            echo "   (see: docker network ls)."
-            exit 1
-        fi
+        check_networks
         docker compose up -d
-        
+
         echo ""
         echo "✅ Application started!"
         echo "   Access at: http://localhost:8501"
@@ -81,7 +86,24 @@ case $ACTION in
         echo "   View logs: docker compose logs -f"
         echo ""
         ;;
-        
+
+    dev)
+        check_requirements
+        check_networks
+
+        echo "🧪 Starting in development mode (source mounted, reload on save)..."
+        # --build: the image is only rebuilt when requirements.txt or the
+        # Dockerfile changed; otherwise Docker's cache makes this quick.
+        docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+
+        echo ""
+        echo "✅ Development mode started!"
+        echo "   Access at: http://localhost:8501"
+        echo "   API at:    http://localhost:8000"
+        echo "   Code changes apply on save. Back to normal: $0 start"
+        echo ""
+        ;;
+
     stop)
         echo "🛑 Stopping application..."
         docker compose down
@@ -107,10 +129,11 @@ case $ACTION in
         ;;
         
     *)
-        echo "Usage: $0 {start|stop|restart|logs|build} [--rebuild]"
+        echo "Usage: $0 {start|dev|stop|restart|logs|build} [--rebuild]"
         echo ""
         echo "Options:"
         echo "  start       Start the application"
+        echo "  dev         Start with the source mounted and reload on save (development)"
         echo "  stop        Stop the application"
         echo "  restart     Restart the application"
         echo "  logs        Show application logs"

@@ -1,7 +1,6 @@
 import base64
 
 import streamlit as st
-import streamlit.components.v1 as components
 
 from frontend import api_client
 from frontend.api_client import ApiError
@@ -91,10 +90,9 @@ def video_player(video_bytes):
     </html>
     """
 
-    components.html(
+    st.iframe(
         html,
         height=500,
-        scrolling=True,
     )
 
 
@@ -173,10 +171,9 @@ def preview_dialog(report_id):
                 1,
             )
 
-            components.html(
+            st.iframe(
                 html_content,
                 height=550,
-                scrolling=True,
             )
 
             st.download_button(

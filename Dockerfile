@@ -27,6 +27,7 @@ RUN pip install --no-cache-dir nuitka
 
 # Every module in these folders is compiled, so new files need no changes here.
 # frontend/app.py and frontend/pages stay as source: Streamlit runs them as scripts.
+# The .pyi stubs Nuitka writes list every function name, so they are deleted.
 RUN set -e; \
     for module in $(find backend database frontend/components frontend/paths.py frontend/api_client.py \
         -name "*.py" ! -name "__init__.py"); do \
@@ -38,7 +39,8 @@ RUN set -e; \
     done; \
     for package in backend backend/api database frontend frontend/components; do \
         touch "/build/compiled/$package/__init__.py"; \
-    done
+    done; \
+    find /build/compiled -name "*.pyi" -delete
 
 
 # =========================

@@ -1,7 +1,6 @@
 from datetime import datetime
 
 import streamlit as st
-import streamlit.components.v1 as components
 
 from frontend import api_client
 from frontend.api_client import ApiError
@@ -27,10 +26,9 @@ def show_html_report(report):
         st.warning("The HTML report could not be found.")
         return
 
-    components.html(
+    st.iframe(
         html.decode("utf-8", errors="replace"),
         height=650,
-        scrolling=True,
     )
     st.download_button(
         "⬇ Download report",

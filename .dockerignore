@@ -51,3 +51,8 @@ config/
 
 # Script files (development only)
 scripts/
+# 3D model sources; the app only loads the .obj and .glb files
+frontend/assets/models/*.blend
+frontend/assets/models/*.blend1
+frontend/assets/models/*.fbx
+frontend/assets/models/*.mtl

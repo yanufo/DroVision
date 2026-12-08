@@ -55,7 +55,8 @@ The UI expects the API at `http://localhost:8000`; set `API_URL` to change that.
 
 ## Testing
 
-Run `python -m pytest` from the repository root. It needs no database or Airflow.
+Install the test tools with `pip install -r requirements-dev.txt`, then run
+`python -m pytest` from the repository root. It needs no database or Airflow.
 
 The database tests are skipped unless they get a **throwaway** MySQL server,
 because they delete `row_database`:

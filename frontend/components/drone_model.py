@@ -1,6 +1,7 @@
 import base64
 
-import streamlit.components.v1 as components
+import streamlit as st
+
 
 from frontend.paths import MODELS_DIR
 
@@ -385,7 +386,7 @@ def display_3d_drone(
     </html>
     """
 
-    components.html(
+    st.iframe(
         html,
         height=height
     )

@@ -243,26 +243,6 @@ def create_report(
     return report_id
 
 
-def has_processing_report():
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT EXISTS (
-            SELECT 1
-            FROM row_database.reports
-            WHERE status = 'Processing'
-        )
-    """)
-
-    result = cursor.fetchone()[0]
-
-    cursor.close()
-    conn.close()
-
-    return bool(result)
-
-
 def has_duplicate_report(filename):
     conn = get_connection()
     cursor = conn.cursor()
@@ -281,3 +261,72 @@ def has_duplicate_report(filename):
     conn.close()
 
     return bool(result)
+
+
+# ==================================================
+# STATUS SYNC (backend/row_status_sync.py)
+# ==================================================
+
+def get_unfinished_reports():
+
+    conn = get_connection()
+    cursor = conn.cursor(dictionary=True)
+
+    cursor.execute("""
+        SELECT id, filename, status, dag_run_id, created_at
+        FROM row_database.reports
+        WHERE status IN ('Queued', 'Processing')
+        ORDER BY id
+    """)
+
+    reports = cursor.fetchall()
+
+    cursor.close()
+    conn.close()
+
+    return reports
+
+
+def update_status(report_id, status, dag_run_id):
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        UPDATE row_database.reports
+        SET status = %s,
+            dag_run_id = %s
+        WHERE id = %s
+    """, (status, dag_run_id, report_id))
+
+    conn.commit()
+
+    cursor.close()
+    conn.close()
+
+
+def save_report_files(report_id, report_path, video_path, debug_path):
+    """Record the output paths. A report keeps one row; it is replaced."""
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("""
+            DELETE FROM row_database.report_files
+            WHERE report_id = %s
+        """, (report_id,))
+
+        cursor.execute("""
+            INSERT INTO row_database.report_files
+                (report_id, report_path, video_path, debug_path)
+            VALUES (%s, %s, %s, %s)
+        """, (report_id, report_path, video_path, debug_path))
+
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+        conn.close()

@@ -60,8 +60,10 @@ services:
       mysql:
         condition: service_healthy
 
+    # airflow: Airflow's own network, so that airflow-webserver resolves
     networks:
       - airflow-network
+      - airflow
 
 
   mysql:
@@ -99,3 +101,10 @@ volumes:
 networks:
   airflow-network:
     external: true
+
+  # Created by Airflow's docker compose project, so Airflow must run first.
+  # Another project name gives another network: set AIRFLOW_NETWORK in the
+  # shell or in a .env next to this file (not config/.env).
+  airflow:
+    external: true
+    name: ${AIRFLOW_NETWORK:-airflow_default}

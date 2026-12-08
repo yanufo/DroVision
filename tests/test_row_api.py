@@ -55,7 +55,6 @@ def fake(tmp_path, monkeypatch, report):
     fake = Mock()
     fake.queries.get_reports.return_value = [report]
     fake.queries.get_report_by_id.side_effect = {1: report}.get
-    fake.queries.has_processing_report.return_value = False
     fake.queries.has_duplicate_report.return_value = False
     fake.queries.create_report.return_value = 2
     fake.queries.get_all_dag_run_id.return_value = None

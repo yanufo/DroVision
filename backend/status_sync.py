@@ -1,5 +1,7 @@
 """Keeps the status of Solar reports in step with Airflow.
 
+The same thread also runs backend/row_status_sync.py for Right-of-Way.
+
 The Solar pipeline has two DAGs. The application triggers the first one, which
 starts the second one. A report is therefore only complete when the HTML report
 exists, not when the first run succeeds. The DAGs need no changes for this.
@@ -10,7 +12,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from backend import airflow, config, storage
+from backend import airflow, config, row_status_sync, storage
 from database import solar_queries as queries
 
 logger = logging.getLogger(__name__)
@@ -125,6 +127,11 @@ def _run_forever():
             sync_once()
         except Exception as error:
             logger.warning("Solar status check failed: %s", error)
+
+        try:
+            row_status_sync.sync_once()
+        except Exception as error:
+            logger.warning("Right-of-Way status check failed: %s", error)
 
         time.sleep(config.STATUS_SYNC_SECONDS)
 

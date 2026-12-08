@@ -62,3 +62,7 @@ SOLAR_PROCESSING_DAG_ID = os.getenv("SOLAR_PROCESSING_DAG_ID") or None
 
 STATUS_SYNC_SECONDS = float(os.getenv("STATUS_SYNC_SECONDS") or 15)
 SOLAR_TIMEOUT_HOURS = float(os.getenv("SOLAR_TIMEOUT_HOURS") or 24)
+
+# A Right-of-Way report fails if Airflow shows no run for it this long after
+# the upload. The run is started by the .dropbox file, outside this application.
+ROW_START_TIMEOUT_MINUTES = float(os.getenv("ROW_START_TIMEOUT_MINUTES") or 60)

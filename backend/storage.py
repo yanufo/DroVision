@@ -45,6 +45,34 @@ def delete_output_files(filename):
                 path.unlink()
 
 
+def find_row_debug_video(filename):
+    """Return the debug video of a Right-of-Way report, or None.
+
+    While the pipeline runs, <filename>.json next to the upload has a
+    vp_upload_path whose sibling folder "Debug" holds the video. The JSON is
+    gone once the run has finished; then the video is found in
+    Logs/<uav>/<date>/<run time>/Debug/<filename>.mp4. A re-upload with the
+    same name gets a new run folder, so the newest one wins.
+    """
+
+    try:
+        data = json.loads((config.INPUT_DIR / f"{filename}.json").read_text())
+        debug_dir = Path(data["vp_upload_path"]).parent / "Debug"
+        videos = sorted(path for path in debug_dir.glob("*.mp4") if path.is_file())
+        if videos:
+            return videos[0]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+    logged = [
+        (path.stat().st_mtime, path)
+        for path in (config.INPUT_DIR / "Logs").glob(f"*/*/*/Debug/{filename}.mp4")
+        if path.is_file()
+    ]
+
+    return max(logged)[1] if logged else None
+
+
 def find_file(path):
     """Return the Path, or None if there is no such file."""
 

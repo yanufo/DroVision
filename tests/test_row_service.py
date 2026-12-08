@@ -1,12 +1,15 @@
 import io
+import json
+import os
 import zipfile
 from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
+import requests
 
 from backend import config, row_service
-from backend.errors import DuplicateReportError, ValidationError
+from backend.errors import DuplicateReportError, PipelineError, ValidationError
 
 NAME = "7_2026-01-02_030405_15"
 
@@ -15,11 +18,11 @@ NAME = "7_2026-01-02_030405_15"
 def env(tmp_path, monkeypatch):
     """Temp directories plus fake database and Airflow."""
     fake = Mock()
-    fake.queries.has_processing_report.return_value = False
     fake.queries.has_duplicate_report.return_value = False
     fake.queries.create_report.return_value = 1
     monkeypatch.setattr(row_service, "queries", fake.queries)
     monkeypatch.setattr(row_service, "airflow", fake.airflow)
+    monkeypatch.setattr(row_service, "row_status_sync", fake.sync)
     monkeypatch.setattr(config, "INPUT_DIR", tmp_path / "in")
     monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path / "out")
     config.OUTPUT_DIR.mkdir()
@@ -41,14 +44,11 @@ def names(directory):
     return {path.name for path in directory.iterdir()}
 
 
-@pytest.mark.parametrize("busy, status", [(False, "Processing"), (True, "Queued")])
-def test_create(env, busy, status):
-    env.queries.has_processing_report.return_value = busy
-
+def test_create(env):
     assert create() == 1
 
     saved = env.queries.create_report.call_args.kwargs
-    assert (saved["filename"], saved["status"]) == (NAME, status)
+    assert (saved["filename"], saved["status"]) == (NAME, "Queued")
     assert (config.INPUT_DIR / f"{NAME}.mp4").read_bytes() == b"video"
     assert (config.INPUT_DIR / f"{NAME}.srt").read_bytes() == b"srt"
     assert (config.INPUT_DIR / f"{NAME}.dropbox").exists()
@@ -99,6 +99,72 @@ def test_delete_removes_only_this_report(env):
     env.queries.delete_from_database.assert_called_once_with(1)
     assert names(config.INPUT_DIR) == {f"{other}.mp4"}
     assert names(config.OUTPUT_DIR) == {f"{other}.mp4"}
+
+
+@pytest.mark.parametrize("status, found, stopped", [
+    ("Queued", {"dag_run_id": "run-2"}, "run-2"),
+    ("Processing", None, None),
+    ("Completed", {"dag_run_id": "run-2"}, None),
+])
+def test_delete_looks_up_an_unrecorded_run(env, status, found, stopped):
+    env.queries.get_all_dag_run_id.return_value = None
+    env.queries.get_all_filename.return_value = NAME
+    env.queries.get_report_by_id.return_value = {
+        "filename": NAME, "status": status, "created_at": None,
+    }
+    env.sync.find_run.return_value = found
+
+    row_service.delete_report(1)
+
+    if stopped:
+        env.airflow.stop_airflow_run.assert_called_once_with(
+            dag_id="EGATWorkflowPipeline", dag_run_id=stopped
+        )
+    else:
+        env.airflow.stop_airflow_run.assert_not_called()
+    env.queries.delete_from_database.assert_called_once_with(1)
+
+
+def test_delete_fails_when_airflow_is_unreachable(env):
+    env.queries.get_all_dag_run_id.return_value = None
+    env.queries.get_report_by_id.return_value = {
+        "filename": NAME, "status": "Processing", "created_at": None,
+    }
+    env.sync.find_run.side_effect = requests.ConnectionError("down")
+
+    with pytest.raises(PipelineError):
+        row_service.delete_report(1)
+
+    env.queries.delete_from_database.assert_not_called()
+
+
+def test_debug_video_found_through_the_pipeline_json(env, tmp_path):
+    debug = tmp_path / "upload" / "Debug"
+    debug.mkdir(parents=True)
+    (debug / "b.mp4").touch()
+    (debug / "a.mp4").touch()
+    config.INPUT_DIR.mkdir()
+    (config.INPUT_DIR / "a.json").write_text(
+        json.dumps({"vp_upload_path": str(tmp_path / "upload" / "video.mp4")})
+    )
+
+    assert row_service.find_report_file(report(), "debug") == debug / "a.mp4"
+
+
+def test_debug_video_found_in_logs_after_the_run(env):
+    def logged(run, when):
+        debug = config.INPUT_DIR / "Logs" / "15001" / "2026-12-08" / run / "Debug"
+        debug.mkdir(parents=True)
+        path = debug / "a.mp4"
+        path.touch()
+        os.utime(path, (when, when))
+        return path
+
+    logged("2026-12-08-13-42-54", 1000)
+    newest = logged("2026-12-08-15-00-00", 2000)
+    (newest.parent / "other.mp4").touch()
+
+    assert row_service.find_report_file(report(), "debug") == newest
 
 
 def test_failed_save_leaves_nothing_behind(env):

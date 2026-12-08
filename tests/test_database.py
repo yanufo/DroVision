@@ -94,6 +94,30 @@ def test_row_dag_statements_still_work():
     assert report["created_at"] and report["updated_at"]
 
 
+def test_row_status_sync_queries():
+    insert_row_report("new", status="Processing")
+    insert_row_report("done", status="Completed")
+
+    unfinished = row_queries.get_unfinished_reports()
+    assert [(r["id"], r["status"], r["dag_run_id"]) for r in unfinished] == [
+        (1, "Queued", None),
+        (2, "Processing", None),
+    ]
+    assert unfinished[1]["created_at"] is not None
+
+    row_queries.update_status(2, "Completed", "run-2")
+    row_queries.save_report_files(2, "/a.html", "/a.mp4", None)
+    row_queries.save_report_files(2, "/r.html", "/v.mp4", "/d.mp4")
+
+    report = row_queries.get_report_by_id(2)
+    assert (report["status"], report["report_path"], report["debug_path"]) == (
+        "Completed", "/r.html", "/d.mp4",
+    )
+    assert row_queries.get_all_dag_run_id(2) == "run-2"
+    assert execute("SELECT COUNT(*) AS n FROM report_files")[0]["n"] == 1
+    assert [r["id"] for r in row_queries.get_unfinished_reports()] == [1]
+
+
 def test_row_filters_and_sorting():
     insert_row_report("b_1", clearance=3, status="Completed")
     insert_row_report("bx1", clearance=20)

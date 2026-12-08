@@ -1,13 +1,20 @@
 """Right-of-Way report operations, called by backend/api/row.py.
 
-The Airflow DAG starts when the .dropbox file appears. From then on it writes
-status, dag_run_id and the output paths to MySQL itself.
+The Airflow DAG starts when the .dropbox file appears. backend/row_status_sync.py
+then follows the run and records status, dag_run_id and the output paths.
 """
 
 from datetime import datetime
 
-from backend import airflow, config, storage
-from backend.errors import DuplicateReportError, NotFoundError, ValidationError
+import requests
+
+from backend import airflow, config, row_status_sync, storage
+from backend.errors import (
+    DuplicateReportError,
+    NotFoundError,
+    PipelineError,
+    ValidationError,
+)
 from database import row_queries as queries
 
 
@@ -79,8 +86,6 @@ def create_report(uav_id, inspection_dt, safe_clearance, video, srt):
     if inspection_dt is None:
         raise ValidationError("Please select an inspection date/time.")
 
-    status = "Queued" if queries.has_processing_report() else "Processing"
-
     filename = make_filename(uav_id, inspection_dt, safe_clearance)
 
     if queries.has_duplicate_report(filename):
@@ -91,14 +96,14 @@ def create_report(uav_id, inspection_dt, safe_clearance, video, srt):
         uav_id=uav_id,
         inspection_datetime=inspection_dt,
         safe_clearance=safe_clearance,
-        status=status,
+        # row_status_sync moves it on once Airflow has a run for it.
+        status="Queued",
     )
 
     try:
         storage.save_input_files(filename, video, srt)
     except Exception:
-        # Otherwise the report would stay "Processing" forever and make every
-        # later report "Queued".
+        # Otherwise the report would wait for a run that never comes.
         queries.delete_from_database(report_id)
         storage.delete_input_files(filename)
         raise
@@ -116,6 +121,9 @@ def delete_report(report_id):
     dag_run_id = queries.get_all_dag_run_id(report_id)
     filename = queries.get_all_filename(report_id)
 
+    if not dag_run_id:
+        dag_run_id = _find_unrecorded_run(report_id)
+
     if dag_run_id:
         airflow.stop_airflow_run(
             dag_id=config.AIRFLOW_DAG_ID,
@@ -126,6 +134,22 @@ def delete_report(report_id):
 
     storage.delete_input_files(filename)
     storage.delete_output_files(filename)
+
+
+def _find_unrecorded_run(report_id):
+    """The run of an unfinished report whose run ID is not stored yet, or None."""
+
+    report = queries.get_report_by_id(report_id)
+
+    if report is None or report["status"] not in ("Queued", "Processing"):
+        return None
+
+    try:
+        run = row_status_sync.find_run(report["filename"], report["created_at"])
+    except requests.RequestException as error:
+        raise PipelineError("Could not reach Airflow to stop the run.") from error
+
+    return run["dag_run_id"] if run else None
 
 
 # ==================================================
@@ -143,6 +167,9 @@ def find_report_file(report, kind):
         path = storage.find_file(
             config.OUTPUT_DIR / f"{report['filename']}.{OUTPUT_EXTENSIONS[kind]}"
         )
+
+    if path is None and kind == "debug":
+        path = storage.find_row_debug_video(report["filename"])
 
     return path
 

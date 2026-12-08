@@ -20,6 +20,7 @@ Two inspection types are supported: **Right-of-Way** and **Solar Panel**.
 │   ├── row_service.py     # Right-of-Way operations
 │   ├── solar_service.py   # Solar operations
 │   ├── status_sync.py     # Follows Solar runs in Airflow
+│   ├── row_status_sync.py # Follows Right-of-Way runs in Airflow
 │   ├── storage.py         # Reads and writes inspection files
 │   ├── airflow.py         # Airflow API client
 │   ├── config.py          # Settings
@@ -125,7 +126,8 @@ Copy `.env.example` to `config/.env` and update:
 - `SOLAR_PREPROCESSING_DAG_ID` - The Solar DAG to trigger (default `SolarPreprocessingPipeline`)
 - `SOLAR_PROCESSING_DAG_ID` - The Solar DAG that follows it. Set it, so that its failures are noticed at once
 - `SOLAR_TIMEOUT_HOURS` - Give up waiting for the second DAG's report (default 24)
-- `STATUS_SYNC_SECONDS` - How often Solar runs are checked (default 15)
+- `STATUS_SYNC_SECONDS` - How often Solar and Right-of-Way runs are checked (default 15)
+- `ROW_START_TIMEOUT_MINUTES` - A Right-of-Way report fails if no Airflow run appears for it in this time (default 60)
 
 ### Application Config (config/config.yml)
 
@@ -136,6 +138,21 @@ Copy `.env.example` to `config/.env` and update:
 
 Docker mounts `/data` and `/home` into the API container. Other locations need a
 volume in `docker-compose.yml`.
+
+### Reaching Airflow
+
+The API container joins Airflow's own Docker network, so `airflow-webserver`
+resolves there. **Start Airflow before drovision**: its docker compose project
+creates that network, and `deploy.sh start` stops if the network is missing.
+
+The network is `airflow_default` when Airflow's compose project is called
+`airflow` (see `docker network ls`). For another name, set `AIRFLOW_NETWORK`
+in the shell or in a `.env` file next to `docker-compose.yml`. It is not read
+from `config/.env`. If Airflow's webserver service has another name, set
+`AIRFLOW_URL` in `config/.env` as well.
+
+After changing the network, run `docker compose up -d` (or `deploy.sh start`).
+`deploy.sh restart` keeps the old network settings.
 
 ## Tech Stack
 

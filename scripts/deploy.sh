@@ -62,6 +62,16 @@ case $ACTION in
         # Shared with Airflow, so it is not managed by docker compose
         docker network inspect airflow-network > /dev/null 2>&1 \
             || docker network create airflow-network
+        # Airflow's own network. Its docker compose project creates it, so it is
+        # never created here.
+        AIRFLOW_NETWORK_NAME="${AIRFLOW_NETWORK:-$(grep -s '^AIRFLOW_NETWORK=' .env | cut -d= -f2-)}"
+        AIRFLOW_NETWORK_NAME="${AIRFLOW_NETWORK_NAME:-airflow_default}"
+        if ! docker network inspect "$AIRFLOW_NETWORK_NAME" > /dev/null 2>&1; then
+            echo "❌ Error: Docker network '$AIRFLOW_NETWORK_NAME' not found."
+            echo "   Start Airflow first, or set AIRFLOW_NETWORK to the name of its network"
+            echo "   (see: docker network ls)."
+            exit 1
+        fi
         docker compose up -d
         
         echo ""

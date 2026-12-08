@@ -12,6 +12,8 @@ from backend.api.main import app
 NAME = "7_2026-01-02_030405_15"
 
 FORM = {
+    "report_name": "line_7",
+    "drone_model": "DrN-25",
     "uav_id": "7",
     "inspection_datetime": "2026-01-02T03:04:05",
     "safe_clearance": "15",
@@ -33,13 +35,18 @@ def report(tmp_path):
     video.write_bytes(b"finished video")
     return {
         "id": 1,
+        "report_name": "line_7",
         "filename": NAME,
-        "uav_id": 7,
+        "drone_model": "DrN-25",
+        "uav_id": "7",
         "inspection_datetime": datetime(2026, 1, 2, 3, 4, 5),
         "safe_clearance_distance": 15,
         "status": "Completed",
-        "created_at": None,
-        "updated_at": None,
+        "error_message": None,
+        "pipeline_run_id": "run-1",
+        "input_path": "/in/x",
+        "created_at": datetime(2026, 1, 2),
+        "updated_at": datetime(2026, 1, 3),
         "report_path": str(tmp_path / "missing.html"),
         "video_path": str(video),
         "debug_path": None,
@@ -55,10 +62,7 @@ def fake(tmp_path, monkeypatch, report):
     fake = Mock()
     fake.queries.get_reports.return_value = [report]
     fake.queries.get_report_by_id.side_effect = {1: report}.get
-    fake.queries.has_duplicate_report.return_value = False
-    fake.queries.create_report.return_value = 2
-    fake.queries.get_all_dag_run_id.return_value = None
-    fake.queries.get_all_filename.return_value = NAME
+    fake.queries.create_report.return_value = (2, None)
     monkeypatch.setattr(row_service, "queries", fake.queries)
     monkeypatch.setattr(row_service, "airflow", fake.airflow)
     monkeypatch.setattr(config, "INPUT_DIR", tmp_path / "in")
@@ -73,13 +77,16 @@ def test_health():
 def test_list_and_get_hide_file_paths():
     expected = {
         "id": 1,
+        "report_name": "line_7",
         "filename": NAME,
-        "uav_id": 7,
+        "drone_model": "DrN-25",
+        "uav_id": "7",
         "inspection_datetime": "2026-01-02T03:04:05",
         "safe_clearance_distance": 15,
         "status": "Completed",
-        "created_at": None,
-        "updated_at": None,
+        "error_message": None,
+        "created_at": "2026-01-02T00:00:00",
+        "updated_at": "2026-01-03T00:00:00",
     }
 
     assert client.get(URL).json() == [expected]
@@ -96,15 +103,34 @@ def test_create_saves_files():
 
 
 def test_create_duplicate(fake):
-    fake.queries.has_duplicate_report.return_value = True
+    fake.queries.create_report.return_value = (None, "report_name")
 
     response = upload()
 
     assert response.status_code == 409
     assert response.json() == {
         "code": "duplicate_report",
-        "detail": "Report already exists.",
+        "detail": "A report with this name already exists.",
     }
+
+
+def test_create_passes_report_name_and_drone_model(fake):
+    assert upload().status_code == 201
+
+    saved = fake.queries.create_report.call_args.kwargs
+    assert (saved["report_name"], saved["drone_model"]) == ("line_7", "DrN-25")
+    assert saved["filename"] == NAME
+
+
+@pytest.mark.parametrize("field, value", [
+    ("report_name", "bad name"),
+    ("drone_model", "DJI M4T"),
+])
+def test_create_rejects_invalid_name_or_drone(fake, field, value):
+    response = upload({**FORM, field: value})
+
+    assert response.status_code == 400
+    fake.queries.create_report.assert_not_called()
 
 
 def test_service_validation_error(monkeypatch):
@@ -137,7 +163,7 @@ def test_create_requires_files():
 
 def test_delete(fake):
     assert client.delete(f"{URL}/1").status_code == 204
-    fake.queries.delete_from_database.assert_called_once_with(1)
+    fake.queries.delete_report.assert_called_once_with(1)
 
 
 def test_download():
@@ -156,7 +182,7 @@ def test_download():
 ])
 def test_not_found(fake, method, path):
     assert client.request(method, path).status_code == 404
-    fake.queries.delete_from_database.assert_not_called()
+    fake.queries.delete_report.assert_not_called()
 
 
 def test_list_passes_filters(fake):
@@ -164,7 +190,8 @@ def test_list_passes_filters(fake):
         URL,
         params={
             "search": "7_",
-            "uav_id": [7, 8],
+            "uav_id": ["7", "08"],
+            "drone_model": ["DrN-25"],
             "status": ["Completed"],
             "date_from": "2026-01-01",
             "clearance_max": 20,
@@ -175,7 +202,8 @@ def test_list_passes_filters(fake):
 
     assert response.status_code == 200
     filters = fake.queries.get_reports.call_args.kwargs
-    assert filters["uav_ids"] == [7, 8]
+    assert filters["uav_ids"] == ["7", "08"]
+    assert filters["drone_models"] == ["DrN-25"]
     assert filters["date_from"].isoformat() == "2026-01-01"
     assert (filters["sort"], filters["order"]) == ("safe_clearance_distance", "asc")
 
@@ -188,7 +216,7 @@ def test_list_rejects_unknown_sort():
 
 
 def test_statuses(fake):
-    fake.queries.get_reports_status_by_ids.return_value = [
+    fake.queries.get_statuses.return_value = [
         {"id": 1, "status": "Queued"}
     ]
 
@@ -218,3 +246,19 @@ def test_archive():
 def test_filename_keeps_leading_zeros():
     assert upload({**FORM, "uav_id": "007"}).status_code == 201
     assert (config.INPUT_DIR / f"00{NAME}.mp4").exists()
+
+
+@pytest.mark.parametrize("inspection_type, expected", [
+    ("row", ["DrN-25"]),
+    ("solar", ["DJI M4T", "DJI M4TD", "DrN-25"]),
+])
+def test_drone_models(inspection_type, expected):
+    response = client.get("/api/v1/drone-models", params={"inspection_type": inspection_type})
+
+    assert response.json() == expected
+
+
+def test_drone_models_rejects_unknown_type():
+    response = client.get("/api/v1/drone-models", params={"inspection_type": "wind"})
+
+    assert response.status_code == 422

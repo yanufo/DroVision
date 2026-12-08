@@ -40,8 +40,8 @@ SOLAR_DATASETS = {
     "thermal_ir": _solar_layout.get("thermal_ir", "thermal/IR"),
 }
 
-SOLAR_OUTPUTS = _solar_layout.get("outputs", "Outputs")
-SOLAR_REPORT_PATTERN = _solar_layout.get("report_pattern", "*.html")
+SOLAR_OUTPUTS = _solar_layout.get("outputs", "Output")
+SOLAR_REPORT_PATTERN = _solar_layout.get("report_pattern", "Report.html")
 
 
 # Airflow -----------------------------------------------------------

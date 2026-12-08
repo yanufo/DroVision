@@ -4,11 +4,14 @@ import streamlit as st
 
 from frontend import api_client
 from frontend.api_client import ApiError
-from frontend.components.preview import inject_preview_drawer_css
+from frontend.components.download import solar_download_dialog
+from frontend.components.preview import inject_preview_drawer_css, themed_html
+from frontend.components.report_actions import action_bar, checkbox_key
 from frontend.components.status import refresh_statuses
 
-COL_WEIGHTS = [4, 4, 2, 2, 3, 2]
+COL_WEIGHTS = [1, 4, 4, 2, 2, 3, 2]
 HEADERS = [
+    "Select",
     "Report Name",
     "Inspection Site",
     "Drone Model",
@@ -27,7 +30,7 @@ def show_html_report(report):
         return
 
     st.iframe(
-        html.decode("utf-8", errors="replace"),
+        themed_html(html),
         height=650,
     )
     st.download_button(
@@ -44,7 +47,11 @@ def solar_report_dialog(report_id):
 
     try:
         report = api_client.get_solar_report(report_id)
-        st.caption(report["report_name"])
+        st.caption(
+            f"{report['report_name']} · {report['inspection_site']} · "
+            f"{report['drone_model']} · UAV {report['uav_id']} · "
+            f"{report['inspection_datetime'].replace('T', ' ')}"
+        )
 
         if report["status"] == "Completed":
             inject_preview_drawer_css()
@@ -82,6 +89,13 @@ def display_solar_table(reports):
         st.info("No reports found.")
         return
 
+    action_bar(
+        reports,
+        "solar",
+        api_client.delete_solar_report,
+        solar_download_dialog,
+    )
+
     for column, header in zip(st.columns(COL_WEIGHTS), HEADERS):
         column.markdown(f"**{header}**")
 
@@ -89,7 +103,13 @@ def display_solar_table(reports):
 
     for report in reports:
 
-        name, site, drone, uav, time, status = st.columns(COL_WEIGHTS)
+        check, name, site, drone, uav, time, status = st.columns(COL_WEIGHTS)
+
+        check.checkbox(
+            "select",
+            key=checkbox_key("solar", report["id"]),
+            label_visibility="collapsed",
+        )
 
         if name.button(
             report["report_name"],

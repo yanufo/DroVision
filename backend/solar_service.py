@@ -9,7 +9,9 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from backend import airflow, config, storage
+import requests
+
+from backend import airflow, config, status_sync, storage, validation
 from backend.errors import (
     DuplicateReportError,
     NotFoundError,
@@ -18,6 +20,8 @@ from backend.errors import (
     ValidationError,
 )
 from database import solar_queries as queries
+
+INSPECTION_TYPE = "solar"
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 
@@ -63,12 +67,9 @@ def create_report(
 ):
     """Reserve the report name and its folder. Returns the report ID."""
 
-    # The name becomes a folder name, so nothing else may get through.
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", report_name):
-        raise ValidationError(
-            "The report name may only contain letters, digits, '_' and '-', "
-            "and must start with a letter or digit (at most 100 characters)."
-        )
+    # The name becomes a folder name.
+    validation.check_report_name(report_name)
+    validation.check_drone_model(INSPECTION_TYPE, drone_model)
 
     report_id = queries.create_report(
         report_name=report_name,
@@ -141,6 +142,67 @@ def discard_report(report_id):
         raise ReportStateError("A submitted report cannot be discarded.")
 
     storage.delete_solar_dir(report["report_name"])
+
+
+def delete_report(report_id):
+    """Delete a report in any status, with its folder.
+
+    Running pipeline runs are stopped first. If Airflow cannot be reached,
+    PipelineError is raised and nothing is deleted.
+    """
+
+    report = get_report(report_id)
+
+    if report["status"] in ("Queued", "Processing"):
+        _stop_runs(report)
+
+    queries.delete_report(report_id)
+    storage.delete_solar_dir(report["report_name"])
+
+
+def _stop_runs(report):
+    """Stop the preprocessing run and, if it has started, the processing run."""
+
+    try:
+        if report["pipeline_run_id"]:
+            airflow.stop_airflow_run(
+                config.SOLAR_PREPROCESSING_DAG_ID,
+                report["pipeline_run_id"],
+            )
+
+        if report["triggered_at"] is not None:
+            second = status_sync.find_processing_run(
+                report["report_name"],
+                report["triggered_at"].replace(tzinfo=timezone.utc),
+            )
+            if second is not None and second["state"] in ("queued", "running"):
+                airflow.stop_airflow_run(
+                    config.SOLAR_PROCESSING_DAG_ID,
+                    second["dag_run_id"],
+                )
+    except requests.RequestException as error:
+        raise PipelineError("Could not reach Airflow to stop the run.") from error
+
+
+def build_zip(report_ids):
+    """Zip the HTML reports of several reports.
+
+    Returns (path of a temporary zip file, names of reports without one).
+    """
+    found = []
+    missing = []
+
+    for report_id in report_ids:
+        report = get_report(report_id)
+        name = f"{report['report_name']}.html"
+        path = find_html_report(report)
+
+        if path is None:
+            missing.append(name)
+        else:
+            found.append((path, name))
+
+    return storage.zip_files(found), missing
 
 
 # ==================================================

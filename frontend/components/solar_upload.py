@@ -5,6 +5,7 @@ import streamlit as st
 
 from frontend import api_client
 from frontend.api_client import ApiError
+from frontend.components.drone_select import drone_model_select
 
 IMAGE_TYPES = ["jpg", "jpeg", "png", "tif", "tiff"]
 
@@ -18,9 +19,67 @@ DATASETS = {
 BATCH_SIZE = 5
 
 
+# The uploader lists every file of a folder as a chip. Inside the image
+# section, show one summary line per folder instead.
+HIDE_FILE_CHIPS = """
+<style>
+.st-key-solar_folders [data-testid="stFileChips"] {
+    display: none;
+}
+</style>
+"""
+
+
 def plain_name(upload):
     """Files from a folder upload may be called "folder/image.jpg"."""
     return PurePosixPath(upload.name.replace("\\", "/")).name
+
+
+def folder_names(uploads):
+    """The top folders the files came from, e.g. {"mapping"}."""
+    names = set()
+    for upload in uploads:
+        parts = PurePosixPath(upload.name.replace("\\", "/")).parts
+        names.add(parts[0] if len(parts) > 1 else "")
+    return sorted(name for name in names if name)
+
+
+def format_size(size):
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+
+
+def folder_uploader(dataset, label, fk):
+    """A folder picker that shows a one-line summary instead of every file."""
+
+    clears = st.session_state.setdefault("solar_folder_clears", {})
+    key = f"solar_{dataset}_{fk}_{clears.get(dataset, 0)}"
+
+    uploads = st.file_uploader(
+        label,
+        type=IMAGE_TYPES,
+        accept_multiple_files="directory",
+        key=key,
+    )
+
+    if uploads:
+        folders = ", ".join(folder_names(uploads)) or "selected folder"
+        size = format_size(sum(upload.size for upload in uploads))
+        summary, clear = st.columns([5, 1], vertical_alignment="center")
+        summary.text(f"📁 {folders} · {len(uploads)} images · {size}")
+        # A new key empties the uploader. A callback, because st.rerun()
+        # would close the dialog.
+        clear.button(
+            "Clear",
+            key=f"clear_{key}",
+            use_container_width=True,
+            on_click=clears.__setitem__,
+            args=(dataset, clears.get(dataset, 0) + 1),
+        )
+
+    return uploads
 
 
 def find_problem(parameters, datasets):
@@ -102,7 +161,7 @@ def new_solar_report_dialog():
             key=f"solar_name_{fk}",
             help="Letters, digits, '_' and '-' only",
         )
-        drone_model = st.text_input("Drone Model", key=f"solar_drone_{fk}")
+        drone_model = drone_model_select("solar", key=f"solar_drone_{fk}")
         uav_id = st.text_input("UAV ID", key=f"solar_uav_{fk}")
 
     with col2:
@@ -115,15 +174,13 @@ def new_solar_report_dialog():
 
     st.write("### Inspection Images")
 
-    datasets = {
-        dataset: st.file_uploader(
-            label,
-            type=IMAGE_TYPES,
-            accept_multiple_files="directory",
-            key=f"solar_{dataset}_{fk}",
-        )
-        for dataset, label in DATASETS.items()
-    }
+    st.markdown(HIDE_FILE_CHIPS, unsafe_allow_html=True)
+
+    with st.container(key="solar_folders"):
+        datasets = {
+            dataset: folder_uploader(dataset, label, fk)
+            for dataset, label in DATASETS.items()
+        }
 
     st.divider()
 
@@ -141,7 +198,7 @@ def new_solar_report_dialog():
     ):
         parameters = {
             "report_name": report_name.strip(),
-            "drone_model": drone_model.strip(),
+            "drone_model": drone_model,
             "inspection_site": inspection_site.strip(),
             "uav_id": uav_id.strip(),
             "inspection_datetime": inspection_dt and inspection_dt.isoformat(),

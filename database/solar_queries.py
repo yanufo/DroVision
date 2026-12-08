@@ -1,54 +1,41 @@
-"""Solar reports: inspection_reports joined with solar_report_details."""
+"""Solar reports: inspection_reports joined with solar_report_details.
 
-from contextlib import contextmanager
+The only output is the HTML report, kept in report_outputs as kind 'report'.
+"""
 
 from mysql.connector import IntegrityError
 
-from database.connection import get_connection
+from database.connection import transaction
 from database.filters import Filter, order_by
+from database.report_queries import (
+    COMMON_COLUMNS,
+    DRONE_MODEL_JOIN,
+    delete_outputs,
+    duplicate_key,
+    insert_report,
+    save_outputs,
+)
 
-SELECT = """
+SELECT = f"""
     SELECT
-        r.id,
-        r.report_name,
-        r.uav_id,
-        r.inspection_datetime,
-        d.drone_model,
+        {COMMON_COLUMNS},
         d.inspection_site,
-        r.status,
-        r.error_message,
-        r.pipeline_run_id,
-        r.triggered_at,
-        r.input_path,
-        r.output_path,
-        r.created_at,
-        r.updated_at
+        o.path AS output_path
     FROM inspection_reports AS r
     JOIN solar_report_details AS d ON d.report_id = r.id
+    {DRONE_MODEL_JOIN}
+    LEFT JOIN report_outputs AS o ON o.report_id = r.id AND o.kind = 'report'
 """
 
 SORT_COLUMNS = {
     "created": "r.id",
     "report_name": "r.report_name",
     "inspection_site": "d.inspection_site",
-    "drone_model": "d.drone_model",
+    "drone_model": "m.name",
     "uav_id": "r.uav_id",
     "inspection_datetime": "r.inspection_datetime",
     "status": "r.status",
 }
-
-
-@contextmanager
-def transaction():
-    """Yield a cursor. Commits at the end; an exception rolls everything back."""
-    conn = get_connection()
-    try:
-        cursor = conn.cursor(dictionary=True)
-        yield cursor
-        conn.commit()
-    finally:
-        # Closing without a commit rolls back.
-        conn.close()
 
 
 def get_reports(
@@ -64,7 +51,7 @@ def get_reports(
     where = Filter()
     where.add("r.inspection_type = %s", "solar")
     where.add_search(["r.report_name", "d.inspection_site"], search)
-    where.add_any_of("d.drone_model", drone_models)
+    where.add_any_of("m.name", drone_models)
     where.add_any_of("r.uav_id", uav_ids)
     where.add_any_of("r.status", statuses)
     where.add_dates("r.inspection_datetime", date_from, date_to)
@@ -113,29 +100,28 @@ def create_report(
     """Return the new ID, or None if the report name is taken."""
     try:
         with transaction() as cursor:
-            cursor.execute(
-                """
-                INSERT INTO inspection_reports (
-                    inspection_type, report_name, uav_id,
-                    inspection_datetime, status, input_path
-                )
-                VALUES ('solar', %s, %s, %s, 'Uploading', %s)
-                """,
-                (report_name, uav_id, inspection_datetime, input_path),
+            report_id = insert_report(
+                cursor,
+                inspection_type="solar",
+                report_name=report_name,
+                uav_id=uav_id,
+                drone_model=drone_model,
+                inspection_datetime=inspection_datetime,
+                status="Uploading",
+                input_path=input_path,
             )
-            report_id = cursor.lastrowid
             cursor.execute(
                 """
-                INSERT INTO solar_report_details (
-                    report_id, drone_model, inspection_site
-                )
-                VALUES (%s, %s, %s)
+                INSERT INTO solar_report_details (report_id, inspection_site)
+                VALUES (%s, %s)
                 """,
-                (report_id, drone_model, inspection_site),
+                (report_id, inspection_site),
             )
             return report_id
-    except IntegrityError:
-        return None
+    except IntegrityError as error:
+        if duplicate_key(error) == "unique_report_name":
+            return None
+        raise
 
 
 def claim_for_processing(report_id, run_id, triggered_at):
@@ -150,15 +136,18 @@ def claim_for_processing(report_id, run_id, triggered_at):
             SET status = 'Queued',
                 pipeline_run_id = %s,
                 triggered_at = %s,
-                error_message = NULL,
-                output_path = NULL
+                error_message = NULL
             WHERE id = %s
               AND inspection_type = 'solar'
               AND status IN ('Uploading', 'Failed')
             """,
             (run_id, triggered_at, report_id),
         )
-        return cursor.rowcount == 1
+        claimed = cursor.rowcount == 1
+        if claimed:
+            # The report of an earlier attempt
+            delete_outputs(cursor, report_id)
+        return claimed
 
 
 def update_status(report_id, run_id, status, error_message=None, output_path=None):
@@ -167,13 +156,15 @@ def update_status(report_id, run_id, status, error_message=None, output_path=Non
         cursor.execute(
             """
             UPDATE inspection_reports
-            SET status = %s, error_message = %s, output_path = %s
+            SET status = %s, error_message = %s
             WHERE id = %s
               AND pipeline_run_id = %s
               AND status IN ('Queued', 'Processing')
             """,
-            (status, error_message, output_path, report_id, run_id),
+            (status, error_message, report_id, run_id),
         )
+        if cursor.rowcount == 1:
+            save_outputs(cursor, report_id, {"report": output_path})
 
 
 def delete_unsubmitted(report_id):
@@ -187,3 +178,12 @@ def delete_unsubmitted(report_id):
             (report_id,),
         )
         return cursor.rowcount == 1
+
+
+def delete_report(report_id):
+    """Delete a report in any status. Details and outputs go with it (CASCADE)."""
+    with transaction() as cursor:
+        cursor.execute(
+            "DELETE FROM inspection_reports WHERE id = %s AND inspection_type = 'solar'",
+            (report_id,),
+        )

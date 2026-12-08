@@ -1,14 +1,17 @@
 """Right-of-Way report operations, called by backend/api/row.py.
 
 The Airflow DAG starts when the .dropbox file appears. backend/row_status_sync.py
-then follows the run and records status, dag_run_id and the output paths.
+then follows the run and records status, pipeline_run_id and the output paths.
+
+The pipeline still works with the generated filename (make_filename). The
+report name entered by the user is only displayed for now.
 """
 
 from datetime import datetime
 
 import requests
 
-from backend import airflow, config, row_status_sync, storage
+from backend import airflow, config, row_status_sync, storage, validation
 from backend.errors import (
     DuplicateReportError,
     NotFoundError,
@@ -16,6 +19,8 @@ from backend.errors import (
     ValidationError,
 )
 from database import row_queries as queries
+
+INSPECTION_TYPE = "row"
 
 
 # ==================================================
@@ -44,7 +49,7 @@ def get_statuses(report_ids):
     """Return {report id: status}."""
     return {
         report["id"]: report["status"]
-        for report in queries.get_reports_status_by_ids(report_ids)
+        for report in queries.get_statuses(report_ids)
     }
 
 
@@ -64,12 +69,22 @@ def make_filename(
     return f"{uav_id}_{date_str}_{time_str}_{safe_clearance}"
 
 
-def create_report(uav_id, inspection_dt, safe_clearance, video, srt):
+def create_report(
+    report_name,
+    drone_model,
+    uav_id,
+    inspection_dt,
+    safe_clearance,
+    video,
+    srt,
+):
     """Register a report and hand its files to Airflow. Returns the report ID.
 
     video and srt are binary file objects.
     Raises ValidationError or DuplicateReportError.
     """
+
+    validation.check_report_name(report_name)
 
     if video is None:
         raise ValidationError("Please upload an MP4 file.")
@@ -86,25 +101,34 @@ def create_report(uav_id, inspection_dt, safe_clearance, video, srt):
     if inspection_dt is None:
         raise ValidationError("Please select an inspection date/time.")
 
+    validation.check_drone_model(INSPECTION_TYPE, drone_model)
+
     filename = make_filename(uav_id, inspection_dt, safe_clearance)
 
-    if queries.has_duplicate_report(filename):
-        raise DuplicateReportError("Report already exists.")
-
-    report_id = queries.create_report(
-        filename=filename,
+    report_id, taken = queries.create_report(
+        report_name=report_name,
+        drone_model=drone_model,
         uav_id=uav_id,
         inspection_datetime=inspection_dt,
         safe_clearance=safe_clearance,
-        # row_status_sync moves it on once Airflow has a run for it.
-        status="Queued",
+        filename=filename,
+        input_path=str(config.INPUT_DIR / filename),
     )
+
+    if taken == "report_name":
+        raise DuplicateReportError("A report with this name already exists.")
+
+    if taken == "filename":
+        raise DuplicateReportError(
+            "A report for this UAV ID, inspection date/time and safe clearance "
+            "distance already exists."
+        )
 
     try:
         storage.save_input_files(filename, video, srt)
     except Exception:
         # Otherwise the report would wait for a run that never comes.
-        queries.delete_from_database(report_id)
+        queries.delete_report(report_id)
         storage.delete_input_files(filename)
         raise
 
@@ -118,30 +142,26 @@ def create_report(uav_id, inspection_dt, safe_clearance, video, srt):
 def delete_report(report_id):
     """Stop any Airflow run, then delete the report's records and files."""
 
-    dag_run_id = queries.get_all_dag_run_id(report_id)
-    filename = queries.get_all_filename(report_id)
+    report = get_report(report_id)
+    filename = report["filename"]
+    run_id = report["pipeline_run_id"] or _find_unrecorded_run(report)
 
-    if not dag_run_id:
-        dag_run_id = _find_unrecorded_run(report_id)
-
-    if dag_run_id:
+    if run_id:
         airflow.stop_airflow_run(
             dag_id=config.AIRFLOW_DAG_ID,
-            dag_run_id=dag_run_id,
+            dag_run_id=run_id,
         )
 
-    queries.delete_from_database(report_id)
+    queries.delete_report(report_id)
 
     storage.delete_input_files(filename)
     storage.delete_output_files(filename)
 
 
-def _find_unrecorded_run(report_id):
+def _find_unrecorded_run(report):
     """The run of an unfinished report whose run ID is not stored yet, or None."""
 
-    report = queries.get_report_by_id(report_id)
-
-    if report is None or report["status"] not in ("Queued", "Processing"):
+    if report["status"] not in ("Queued", "Processing"):
         return None
 
     try:

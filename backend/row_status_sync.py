@@ -2,7 +2,8 @@
 
 The EGATWorkflowPipeline DAG is started by the .dropbox file, not by this
 application, and does not write to MySQL. Its runs carry the report filename
-in conf.InspectionSubfolder, so they can be found through the Airflow API.
+(the pipeline filename, not the report name) in conf.InspectionSubfolder, so
+they can be found through the Airflow API.
 The DAG needs no changes for this.
 """
 
@@ -74,15 +75,14 @@ def find_run(filename, created_at):
 
 
 def evaluate(report, now):
-    """Return (status, dag_run_id)."""
+    """Return (status, pipeline_run_id, error message)."""
 
-    run_id = report["dag_run_id"]
+    run_id = report["pipeline_run_id"]
 
     if run_id:
         run = airflow.get_run(config.AIRFLOW_DAG_ID, run_id)
         if run is None:
-            # Deleted in Airflow.
-            return "Failed", run_id
+            return "Failed", run_id, "The pipeline run was deleted in Airflow."
     else:
         run = find_run(report["filename"], report["created_at"])
 
@@ -90,10 +90,16 @@ def evaluate(report, now):
         created_at = as_utc(report["created_at"])
         timeout = timedelta(minutes=config.ROW_START_TIMEOUT_MINUTES)
         if created_at is None or now - created_at > timeout:
-            return "Failed", None
-        return "Queued", None
+            return (
+                "Failed",
+                None,
+                f"No pipeline run started within {config.ROW_START_TIMEOUT_MINUTES:g} minutes.",
+            )
+        return "Queued", None, None
 
-    return STATES.get(run["state"], "Processing"), run["dag_run_id"]
+    status = STATES.get(run["state"], "Processing")
+    error = "Processing failed." if status == "Failed" else None
+    return status, run["dag_run_id"], error
 
 
 def save_output_paths(report):
@@ -112,16 +118,16 @@ def save_output_paths(report):
 def sync_once():
     for report in queries.get_unfinished_reports():
         try:
-            status, run_id = evaluate(report, datetime.now(timezone.utc))
+            status, run_id, error = evaluate(report, datetime.now(timezone.utc))
 
-            if status == report["status"] and run_id == report["dag_run_id"]:
+            if status == report["status"] and run_id == report["pipeline_run_id"]:
                 continue
 
             # Paths first, so a Completed report always has them.
             if status == "Completed":
                 save_output_paths(report)
 
-            queries.update_status(report["id"], status, run_id)
+            queries.update_status(report["id"], status, run_id, error)
         except Exception as error:
             # Usually Airflow is unreachable. The status stays as it is and
             # the next round tries again.

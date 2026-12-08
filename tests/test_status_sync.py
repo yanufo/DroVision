@@ -45,9 +45,9 @@ def run(state, end=None, start=TRIGGERED, name=NAME):
 
 
 def write_html(when, content="<html>"):
-    outputs = config.SOLAR_DIR / NAME / "Outputs"
+    outputs = config.SOLAR_DIR / NAME / config.SOLAR_OUTPUTS
     outputs.mkdir(parents=True, exist_ok=True)
-    path = outputs / "report.html"
+    path = outputs / "Report.html"
     path.write_text(content)
     os.utime(path, (when.timestamp(), when.timestamp()))
     return str(path)

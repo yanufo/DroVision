@@ -25,7 +25,7 @@ Two inspection types are supported: **Right-of-Way** and **Solar Panel**.
 │   ├── airflow.py         # Airflow API client
 │   ├── config.py          # Settings
 │   └── errors.py          # Errors with user-facing messages
-├── database/              # Connection, queries, init.sql and migrations
+├── database/              # Connection, queries and migrations (the schema)
 ├── docs/
 ├── tests/
 ├── config/                # config.yml and .env (.env is not committed)
@@ -60,10 +60,10 @@ Install the test tools with `pip install -r requirements-dev.txt`, then run
 `python -m pytest` from the repository root. It needs no database or Airflow.
 
 The database tests are skipped unless they get a **throwaway** MySQL server,
-because they delete `row_database`:
+because they delete `drovision_db`:
 
 ```bash
-docker run -d --name test-mysql -p 3399:3306 -e MYSQL_ROOT_PASSWORD=test -e MYSQL_DATABASE=row_database mysql:8.0
+docker run -d --name test-mysql -p 3399:3306 -e MYSQL_ROOT_PASSWORD=test -e MYSQL_DATABASE=drovision_db mysql:8.0
 TEST_DB_HOST=127.0.0.1 TEST_DB_PORT=3399 TEST_DB_PASSWORD=test python -m pytest
 docker rm -fv test-mysql
 ```

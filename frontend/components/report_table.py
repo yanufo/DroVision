@@ -6,169 +6,22 @@ from frontend import api_client
 from frontend.api_client import ApiError
 from frontend.components.download import download_dialog
 from frontend.components.preview import preview_dialog
+from frontend.components.report_actions import action_bar, checkbox_key
 from frontend.components.status import refresh_statuses
 
-COL_WEIGHTS = [1,6,2,3,3,1]
-
-
-def get_selected_visible_ids(reports):
-    """
-    Return IDs of reports that are currently visible
-    and whose checkbox is selected.
-    """
-
-    selected_ids = []
-
-    for rid in [report["id"] for report in reports]:
-
-        if st.session_state.get(
-            f"chk_{rid}",
-            False,
-        ):
-            selected_ids.append(rid)
-
-    return selected_ids
+COL_WEIGHTS = [1, 4, 2, 2, 3, 2, 2]
 
 
 def display_table(reports):
 
-    # ==================================================
-    # VISIBLE REPORT IDS
-    # ==================================================
     if reports:
-        visible_ids = [report["id"] for report in reports]
 
-        completed_ids = [
-            report["id"]
-            for report in reports
-            if report["status"] == "Completed"
-        ]
-
-        # ==================================================
-        # ACTION BAR
-        # ==================================================
-
-        selected_visible_ids = get_selected_visible_ids(reports)
-
-        col1, col2, col3, col4 = st.columns(4)
-
-        with col1:
-            select_all_report = st.button(
-                "Select All",
-                key="select_all_report",
-                use_container_width=True,
-            )
-
-        with col2:
-            clear_all_report = st.button(
-                "Clear All",
-                key="clear_all_report",
-                use_container_width=True,
-            )
-
-        with col3:
-            download = st.button(
-                "Download",
-                key="download_report",
-                use_container_width=True,
-                disabled=not selected_visible_ids,
-            )
-
-        with col4:
-            delete_all_report = st.button(
-                "Delete",
-                key="delete_all_report",
-                type="secondary",
-                use_container_width=True,
-                disabled=not selected_visible_ids,
-            )
-
-        # ==================================================
-        # SELECT ALL
-        # ==================================================
-
-        if select_all_report:
-
-            for rid in completed_ids:
-
-                st.session_state[
-                    f"chk_{rid}"
-                ] = True
-
-            st.rerun()
-
-        # ==================================================
-        # CLEAR ALL
-        # ==================================================
-
-        if clear_all_report:
-
-            for rid in visible_ids:
-
-                st.session_state[
-                    f"chk_{rid}"
-                ] = False
-
-            st.rerun()
-
-        # ==================================================
-        # DOWNLOAD
-        # ==================================================
-
-        if download:
-
-            selected_visible_ids = get_selected_visible_ids(reports)
-
-            if selected_visible_ids:
-
-                selected_reports = [
-                    report
-                    for report in reports
-                    if report["id"] in selected_visible_ids
-                ]
-
-                download_dialog(
-                    selected_reports
-                )
-
-            else:
-
-                st.warning(
-                    "Please select at least one report."
-                )
-        # ==================================================
-        # DELETE
-        # ==================================================
-
-        if delete_all_report:
-
-            ids_to_delete = get_selected_visible_ids(reports)
-
-            if not ids_to_delete:
-
-                st.warning(
-                    "No reports are selected."
-                )
-
-            else:
-
-                for report_id in ids_to_delete:
-
-                    try:
-                        api_client.delete_row_report(report_id)
-                    except ApiError as error:
-                        st.error(str(error))
-                        st.stop()
-
-                    # ----------------------------------
-                    # Remove selection state
-                    # ----------------------------------
-                    st.session_state.pop(
-                        f"chk_{report_id}",
-                        None,
-                    )
-
-                st.rerun()
+        action_bar(
+            reports,
+            "row",
+            api_client.delete_row_report,
+            download_dialog,
+        )
 
         # ==================================================
         # TABLE HEADER
@@ -177,6 +30,7 @@ def display_table(reports):
         (
             h_check,
             h_name,
+            h_drone,
             h_uav,
             h_time,
             h_safe,
@@ -184,7 +38,8 @@ def display_table(reports):
         ) = st.columns(COL_WEIGHTS)
 
         h_check.markdown("**Select**")
-        h_name.markdown("**Filename**")
+        h_name.markdown("**Report Name**")
+        h_drone.markdown("**Drone Model**")
         h_uav.markdown("**UAV ID**")
         h_time.markdown("**Inspection Date Time**")
         h_safe.markdown(
@@ -209,6 +64,7 @@ def display_table(reports):
             (
                 c_check,
                 c_name,
+                c_drone,
                 c_uav,
                 c_time,
                 c_safe,
@@ -221,17 +77,19 @@ def display_table(reports):
 
             c_check.checkbox(
                 "select",
-                key=f"chk_{rid}",
+                key=checkbox_key("row", rid),
                 label_visibility="collapsed",
             )
 
             # ----------------------------------
-            # Filename / Preview
+            # Report name / Preview
             # ----------------------------------
 
             clicked = c_name.button(
-                report["filename"],
+                report["report_name"],
                 key=f"btn_{rid}",
+                # The pipeline still uses the generated filename.
+                help=f"File: {report['filename']}",
                 use_container_width=True,
             )
 
@@ -247,6 +105,13 @@ def display_table(reports):
 
                     preview_dialog(rid)
 
+                elif latest_report["status"] == "Failed":
+
+                    st.error(
+                        latest_report["error_message"]
+                        or "Processing failed."
+                    )
+
                 else:
 
                     st.warning(
@@ -255,12 +120,11 @@ def display_table(reports):
                     )
 
             # ----------------------------------
-            # UAV
+            # Drone model and UAV
             # ----------------------------------
 
-            c_uav.markdown(
-                str(report["uav_id"])
-            )
+            c_drone.text(report["drone_model"])
+            c_uav.text(report["uav_id"])
 
             # ----------------------------------
             # Date

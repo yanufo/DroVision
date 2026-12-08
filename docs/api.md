@@ -34,7 +34,11 @@ Every error has the same form. `code` is stable; `detail` can be shown to users.
 | `Queued` | Waiting for the pipeline |
 | `Processing` | Being processed |
 | `Completed` | The report can be opened |
-| `Failed` | Solar: see `error_message`; can be submitted again |
+| `Failed` | See `error_message`. Solar reports can be submitted again |
+
+## Drone models
+
+`GET /drone-models?inspection_type=row` returns the models that may be chosen, for example `["DrN-25"]`. For `solar`: `["DJI M4T", "DJI M4TD", "DrN-25"]`. Any other `drone_model` is refused with `400`.
 
 ## Solar
 
@@ -85,7 +89,9 @@ After `502` the images are kept and the status is `Failed`. To retry any `Failed
 | `GET /solar/reports/{id}` | One report |
 | `GET /solar/reports/statuses?ids=1&ids=2` | `[{"id": 1, "status": "Queued"}]`, for polling |
 | `GET /solar/reports/{id}/files/report` | HTML report; `404` until `Completed` |
-| `DELETE /solar/reports/{id}` | `204`. Discards an upload that was never submitted, otherwise `409` |
+| `POST /solar/reports/archive` | ZIP of `<report_name>.html` files. Body: `{"report_ids": [1, 2]}`. Reports without an HTML report are listed in the `X-Missing-Files` header |
+| `DELETE /solar/reports/{id}` | `204`. Deletes the report and its folder in any status, stopping running processing first (`502` and nothing deleted if Airflow cannot be reached) |
+| `DELETE /solar/reports/{id}?unsubmitted_only=true` | `204`. Only discards an upload that was never submitted, otherwise `409`. For cleaning up after a failed upload |
 
 ```json
 {
@@ -111,17 +117,18 @@ After `502` the images are kept and the status is `Failed`. To retry any `Failed
 Multipart form data. Processing starts by itself.
 
 ```bash
-curl -F uav_id=15001 -F inspection_datetime=2026-01-02T03:04:05 -F safe_clearance=15 \
+curl -F report_name=line_north -F drone_model=DrN-25 \
+     -F uav_id=15001 -F inspection_datetime=2026-01-02T03:04:05 -F safe_clearance=15 \
      -F video=@flight.mp4 -F srt=@flight.srt localhost:8000/api/v1/row/reports
 ```
 
-`201 {"id": 1}`. `uav_id` has 1 to 9 digits; `safe_clearance` is 0 to 200 metres. The same UAV, time and clearance again gives `409`.
+`201 {"id": 1}`. `report_name` is unique and may only contain letters, digits, `_` and `-`; it is only displayed for now. The pipeline names the files `<uav_id>_<date>_<time>_<clearance>` (`filename`). `uav_id` has 1 to 9 digits; `safe_clearance` is 0 to 200 metres. A taken report name, or the same UAV, time and clearance again, gives `409`.
 
 ### Read, download, delete
 
 | Request | Result |
 |---|---|
-| `GET /row/reports` | List. Filters: `search` (filename), `uav_id`, `status`, `date_from`, `date_to`, `clearance_min`, `clearance_max`. Sorting: `sort`, `order` |
+| `GET /row/reports` | List. Filters: `search` (report name or filename), `drone_model`, `uav_id`, `status`, `date_from`, `date_to`, `clearance_min`, `clearance_max`. Sorting: `sort`, `order` |
 | `GET /row/reports/{id}` | One report |
 | `GET /row/reports/statuses?ids=1&ids=2` | Statuses, for polling |
 | `GET /row/reports/{id}/files/{kind}` | `report` (HTML), `video` or `debug` (MP4, supports range requests) |
@@ -131,17 +138,20 @@ curl -F uav_id=15001 -F inspection_datetime=2026-01-02T03:04:05 -F safe_clearanc
 ```json
 {
   "id": 1,
+  "report_name": "line_north",
   "filename": "15001_2026-01-02_030405_15",
-  "uav_id": 15001,
+  "drone_model": "DrN-25",
+  "uav_id": "15001",
   "inspection_datetime": "2026-01-02T03:04:05",
   "safe_clearance_distance": 15,
   "status": "Completed",
+  "error_message": null,
   "created_at": "2026-01-02T01:00:00",
   "updated_at": "2026-01-02T01:30:00"
 }
 ```
 
-`sort`: `created` (default), `filename`, `uav_id`, `inspection_datetime`, `safe_clearance_distance`, `status`. Reports from before this version have `created_at: null`.
+`sort`: `created` (default), `report_name`, `filename`, `drone_model`, `uav_id`, `inspection_datetime`, `safe_clearance_distance`, `status`.
 
 ## Health
 

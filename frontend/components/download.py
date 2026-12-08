@@ -63,7 +63,7 @@ def download_dialog(selected_reports):
     st.write("**Selected files:**")
 
     for report in selected_reports:
-        st.write(f"- {report['filename']}")
+        st.text(f"- {report['report_name']} ({report['filename']})")
 
     download_type = st.radio(
         "What would you like to download?",
@@ -141,3 +141,54 @@ def show_download_button(selected_reports, download_type):
         zip_filename=zip_filename,
         key="download_multiple",
     )
+
+
+# ==================================================
+# SOLAR
+# ==================================================
+
+@st.dialog("Download Solar Reports")
+def solar_download_dialog(selected_reports):
+    """Solar has only HTML reports."""
+
+    st.write(f"HTML reports of **{len(selected_reports)} report(s)**:")
+
+    for report in selected_reports:
+        st.text(f"- {report['report_name']}")
+
+    try:
+        if len(selected_reports) == 1:
+            report = selected_reports[0]
+            data = api_client.get_solar_html(report["id"])
+
+            if data is None:
+                st.warning(f"HTML report not found: {report['report_name']}.html")
+                return
+
+            st.download_button(
+                "⬇ Download HTML Report",
+                data=data,
+                file_name=f"{report['report_name']}.html",
+                mime="text/html",
+                use_container_width=True,
+                type="primary",
+                key="solar_download_single",
+            )
+            return
+
+        zip_bytes, missing_files = api_client.get_solar_archive(
+            [report["id"] for report in selected_reports]
+        )
+        warn_missing_files(missing_files)
+
+        st.download_button(
+            "⬇ Download solar_reports.zip",
+            data=zip_bytes,
+            file_name="solar_reports.zip",
+            mime="application/zip",
+            use_container_width=True,
+            type="primary",
+            key="solar_download_multiple",
+        )
+    except ApiError as error:
+        st.error(str(error))

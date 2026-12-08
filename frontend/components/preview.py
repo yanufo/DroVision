@@ -19,7 +19,7 @@ def inject_preview_drawer_css():
         div[data-testid="stDialog"] {
             align-items: stretch !important;
             justify-content: flex-end !important;
-        }f
+        }
 
         div[data-testid="stDialog"] > div {
             width: 66vw !important;
@@ -44,6 +44,55 @@ def inject_preview_drawer_css():
         """,
         unsafe_allow_html=True,
     )
+
+
+DARK_REPORT_CSS = """
+<style>
+    body {
+        color: #f1f1f1 !important;
+        background-color: #1e1e1e !important;
+    }
+
+    p, div, span, td, th, li {
+        color: #f1f1f1 !important;
+    }
+
+    h1, h2, h3, h4, h5, h6 {
+        color: #ffffff !important;
+    }
+</style>
+"""
+
+LIGHT_REPORT_CSS = """
+<style>
+    body {
+        color: #222222 !important;
+        background-color: #ffffff !important;
+    }
+
+    p, div, span, td, th, li {
+        color: #222222 !important;
+    }
+
+    h1, h2, h3, h4, h5, h6 {
+        color: #222222 !important;
+    }
+</style>
+"""
+
+
+def themed_html(html_bytes):
+    """Decode an HTML report and make its text readable in the app's theme.
+
+    Shared by the Right-of-Way and Solar previews.
+    """
+    html = html_bytes.decode("utf-8", errors="replace")
+    css = DARK_REPORT_CSS if st.context.theme.type == "dark" else LIGHT_REPORT_CSS
+
+    if "</head>" in html:
+        return html.replace("</head>", css + "</head>", 1)
+
+    return css + html
 
 
 def video_player(video_bytes):
@@ -111,7 +160,10 @@ def preview_dialog(report_id):
         st.error(str(error))
         return
 
-    st.caption(report["filename"])
+    st.caption(
+        f"{report['report_name']} · {report['drone_model']} · "
+        f"UAV {report['uav_id']} · file {report['filename']}"
+    )
 
     tab_report, tab_video, tab_video_debug = st.tabs(
         ["📄 Report", "🎬 Processed Video", "🎬 Debug Video"]
@@ -123,53 +175,7 @@ def preview_dialog(report_id):
 
         if html_bytes is not None:
 
-            html_content = html_bytes.decode(
-                "utf-8",
-                errors="replace",
-            )
-
-            theme = st.get_option("theme.base")
-
-            if theme == "dark":
-                preview_css = """
-                <style>
-                    body {
-                        color: #f1f1f1 !important;
-                        background-color: #1e1e1e !important;
-                    }
-
-                    p, div, span, td, th, li {
-                        color: #f1f1f1 !important;
-                    }
-
-                    h1, h2, h3, h4, h5, h6 {
-                        color: #ffffff !important;
-                    }
-                </style>
-                """
-            else:
-                preview_css = """
-                <style>
-                    body {
-                        color: #222222 !important;
-                        background-color: #ffffff !important;
-                    }
-
-                    p, div, span, td, th, li {
-                        color: #222222 !important;
-                    }
-
-                    h1, h2, h3, h4, h5, h6 {
-                        color: #222222 !important;
-                    }
-                </style>
-                """
-
-            html_content = html_content.replace(
-                "</head>",
-                preview_css + "</head>",
-                1,
-            )
+            html_content = themed_html(html_bytes)
 
             st.iframe(
                 html_content,

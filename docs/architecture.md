@@ -16,10 +16,10 @@ Streamlit (frontend/) ──HTTP──> FastAPI (backend/) ──> MySQL (databa
 
 ## Right-of-Way workflow
 
-1. The API inserts a row in `reports` with status `Queued`.
+1. The API inserts a report (`inspection_reports` + `row_report_details`) with status `Queued`. The user enters a report name and a drone model; the report name is only displayed. The pipeline still works with the generated filename below, kept in `row_report_details.pipeline_filename`. That filename is unique, so UAV ID, inspection date/time and clearance together are unique.
 2. It saves `<uav>_<YYYY-MM-DD>_<HHMMSS>_<clearance>.mp4` and `.srt` in `directories.input`.
 3. It creates an empty `.dropbox` file with the same name. **This starts `EGATWorkflowPipeline`** (through a trigger outside this repository), so it always comes last.
-4. `backend/status_sync.py` follows the run and writes `status`, `dag_run_id` and `report_files`. The DAG does not touch MySQL.
+4. `backend/status_sync.py` follows the run and writes `status`, `pipeline_run_id`, `error_message` and `report_outputs`. The DAG does not touch MySQL.
 
 If saving fails, the row and the files are removed.
 
@@ -27,17 +27,17 @@ If saving fails, the row and the files are removed.
 
 The same thread as for Solar (`backend/row_status_sync.py`, every `STATUS_SYNC_SECONDS`) checks reports that are `Queued` or `Processing`. The DAG needs no changes.
 
-The application does not start the run, so it finds it in Airflow by `conf.InspectionSubfolder` (`<filename>` or `<filename>.dropbox`). Runs from before the report was created are ignored: they belong to an earlier report with the same name. Once found, the `dag_run_id` is stored and asked for directly.
+The application does not start the run, so it finds it in Airflow by `conf.InspectionSubfolder` (`<filename>` or `<filename>.dropbox`). Runs from before the report was created are ignored: they belong to an earlier report with the same name. Once found, its run ID is stored in `pipeline_run_id` and asked for directly.
 
 | Airflow | Report |
 |---|---|
 | No run yet | `Queued`; `Failed` after `ROW_START_TIMEOUT_MINUTES` (default 60) |
 | Run queued (the DAG runs one at a time) / running | `Queued` / `Processing` |
 | Run failed, or a stored run no longer exists | `Failed` |
-| Run succeeded | `Completed`, and `report_files` is written |
+| Run succeeded | `Completed`, and `report_outputs` is written |
 | Airflow unreachable | Unchanged; checked again |
 
-`report_files` gets `<output>/<filename>.html` and `.mp4`, and the debug video: the first `*.mp4` in the `Debug` folder next to `vp_upload_path` from `<input>/<filename>.json`. That JSON is gone once the run has finished, so the newest `<input>/Logs/*/*/*/Debug/<filename>.mp4` is used instead. If neither exists, the debug path is left empty and looked up again when the video is requested.
+`report_outputs` gets `report` = `<output>/<filename>.html`, `video` = `.mp4` and `debug`, the debug video: the first `*.mp4` in the `Debug` folder next to `vp_upload_path` from `<input>/<filename>.json`. That JSON is gone once the run has finished, so the newest `<input>/Logs/*/*/*/Debug/<filename>.mp4` is used instead. If neither exists, the debug path is left empty and looked up again when the video is requested.
 
 Deleting an unfinished report stops its run, looking the run up first if its ID is not stored yet.
 
@@ -53,12 +53,14 @@ Deleting an unfinished report stops its run, looking the run up first if its ID 
 ├── mapping/
 ├── thermal/EO/
 ├── thermal/IR/
-└── Outputs/            created by the pipeline
+└── Output/             created by the pipeline (Report.html)
 ```
 
-**No duplicate runs:** one atomic `UPDATE` decides which submit wins. The backend chooses the `dag_run_id` and stores it before calling Airflow. If the answer is lost, it looks the run up instead of sending it again.
+**No duplicate runs:** one atomic `UPDATE` decides which submit wins. The backend chooses the run ID and stores it in `pipeline_run_id` before calling Airflow. If the answer is lost, it looks the run up instead of sending it again.
 
-**Permissions:** new folders copy the owner and permissions of `/data/solar`. Airflow must be able to write there, or it cannot create `Outputs/`.
+**Deleting:** possible in any status. A `Queued` or `Processing` report first has its runs stopped: the preprocessing run, and the processing run if `SOLAR_PROCESSING_DAG_ID` finds one. Then the database rows and the whole `/data/solar/<report_name>/` folder are removed. If Airflow cannot be reached, nothing is deleted.
+
+**Permissions:** new folders copy the owner and permissions of `/data/solar`. Airflow must be able to write there, or it cannot create `Output/`.
 
 ### Solar status
 
@@ -80,23 +82,30 @@ HTML reports older than the latest trigger are ignored, so a retry cannot comple
 
 ## Database
 
+The database is `drovision_db` on the `drovision-mysql` container.
+
 | Table | Content |
 |---|---|
-| `reports`, `report_files` | Right-of-Way. Only add to these tables, never rename or remove: older DAG versions wrote to them |
-| `inspection_reports` | Common fields of Solar and later inspection types |
-| `solar_report_details` | Drone model and inspection site |
+| `inspection_types` | `row`, `solar` |
+| `drone_models` | Drone models by name |
+| `inspection_type_drone_models` | Which drone models may be chosen for which inspection type. Right-of-Way: DrN-25. Solar: DJI M4T, DJI M4TD, DrN-25 |
+| `inspection_reports` | Fields of every report: type, report name (unique per type), UAV ID, drone model, inspection date/time, status, error, run ID, input path |
+| `report_outputs` | Output files, one path per kind: `report` (HTML), `video`, `debug`. Solar has only `report` |
+| `row_report_details` | Safe clearance distance and the pipeline filename (unique) |
+| `solar_report_details` | Inspection site |
 | `schema_migrations` | Applied migrations |
-| `solar_reports`, `solar_report_files` | Unused leftovers of an earlier design |
 
-Right-of-Way is not in `inspection_reports` because its existing reports and an earlier DAG version use `reports`.
+A foreign key from `inspection_reports (inspection_type, drone_model_id)` to `inspection_type_drone_models` makes the database refuse a drone model that is not allowed for the type. The services check the same list first, for a readable message. `GET /api/v1/drone-models?inspection_type=` gives the list to the UI.
 
 `created_at`, `updated_at` and `triggered_at` are UTC. `inspection_datetime` is local time as entered.
 
-**Schema changes:** add a numbered file to `database/migrations/`. The API applies new files on startup. Never edit a file that has been released. `init.sql` is the original schema and stays as it is.
+**Schema changes:** add a numbered file to `database/migrations/`. The API applies new files on startup. Never edit a file that has been released. `001_initial_schema.sql` is the baseline; the MySQL container only creates the empty database.
+
+**Adding a drone model:** a migration that inserts it into `drone_models` and `inspection_type_drone_models`.
 
 ## Adding an inspection type
 
-1. A migration with a `<type>_report_details` table.
-2. `database/<type>_queries.py` and `backend/<type>_service.py`.
+1. A migration that adds the type to `inspection_types`, its allowed drone models, and a `<type>_report_details` table. Outputs go in `report_outputs`.
+2. `database/<type>_queries.py` (using `database/report_queries.py`) and `backend/<type>_service.py`.
 3. `backend/api/<type>.py`, registered in `backend/api/main.py`.
 4. Functions in `frontend/api_client.py` and a page.

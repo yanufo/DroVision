@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Query, UploadFile
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from backend import solar_service
 from backend.api.schemas import (
@@ -13,6 +14,7 @@ from backend.api.schemas import (
     NewSolarReport,
     Order,
     ReportStatus,
+    SolarArchiveRequest,
     SolarReport,
     SolarStatus,
     SubmitRequest,
@@ -83,6 +85,24 @@ def get_statuses(ids: Annotated[list[int], Query()]):
     ]
 
 
+@router.post("/archive", response_class=FileResponse, responses=errors(404))
+def download_archive(request: SolarArchiveRequest):
+    """ZIP with the HTML reports of several reports.
+
+    The `X-Missing-Files` header lists reports without an HTML report,
+    separated by commas.
+    """
+    path, missing = solar_service.build_zip(request.report_ids)
+
+    return FileResponse(
+        path,
+        filename="solar_reports.zip",
+        media_type="application/zip",
+        headers={"X-Missing-Files": ",".join(missing)},
+        background=BackgroundTask(path.unlink, missing_ok=True),
+    )
+
+
 @router.get("/{report_id}", response_model=SolarReport, responses=errors(404))
 def get_report(report_id: int):
     return solar_service.get_report(report_id)
@@ -151,7 +171,22 @@ def download_report(report_id: int):
     return FileResponse(path, filename=f"{report['report_name']}.html")
 
 
-@router.delete("/{report_id}", status_code=204, responses=errors(404, 409))
-def discard_report(report_id: int):
-    """Discard an upload that was never submitted. Frees the report name."""
-    solar_service.discard_report(report_id)
+@router.delete("/{report_id}", status_code=204, responses=errors(404, 409, 502))
+def delete_report(
+    report_id: int,
+    unsubmitted_only: Annotated[
+        bool,
+        Query(description="Refuse (409) if the report has been submitted"),
+    ] = False,
+):
+    """Delete the report and its folder, in any status. Frees the report name.
+
+    Processing that is still running is stopped first (502 if Airflow cannot
+    be reached; nothing is deleted then). With `unsubmitted_only=true`, only
+    an upload that was never submitted is deleted: for cleaning up after a
+    failed upload.
+    """
+    if unsubmitted_only:
+        solar_service.discard_report(report_id)
+    else:
+        solar_service.delete_report(report_id)

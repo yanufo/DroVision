@@ -25,7 +25,9 @@ router = APIRouter(prefix="/row/reports", tags=["Right-of-Way"])
 
 RowSort = Literal[
     "created",
+    "report_name",
     "filename",
+    "drone_model",
     "uav_id",
     "inspection_datetime",
     "safe_clearance_distance",
@@ -35,8 +37,12 @@ RowSort = Literal[
 
 @router.get("", response_model=list[RowReport])
 def list_reports(
-    search: Annotated[str | None, Query(description="Part of the filename")] = None,
-    uav_id: Annotated[list[int] | None, Query()] = None,
+    search: Annotated[
+        str | None,
+        Query(description="Part of the report name or filename"),
+    ] = None,
+    drone_model: Annotated[list[str] | None, Query()] = None,
+    uav_id: Annotated[list[str] | None, Query()] = None,
     status: Annotated[list[RowStatus] | None, Query()] = None,
     date_from: Annotated[date | None, Query(description="Inclusive")] = None,
     date_to: Annotated[date | None, Query(description="Inclusive")] = None,
@@ -45,9 +51,10 @@ def list_reports(
     sort: RowSort = "created",
     order: Order = "desc",
 ):
-    """Repeat `uav_id` or `status` to accept several values."""
+    """Repeat `drone_model`, `uav_id` or `status` to accept several values."""
     return row_service.list_reports(
         search=search,
+        drone_models=drone_model,
         uav_ids=uav_id,
         statuses=status,
         date_from=date_from,
@@ -66,6 +73,11 @@ def list_reports(
     responses=errors(400, 409),
 )
 def create_report(
+    report_name: Annotated[
+        str,
+        Form(description="Unique. Letters, digits, '_' and '-' only. Display only for now."),
+    ],
+    drone_model: Annotated[str, Form(description="One of GET /drone-models?inspection_type=row")],
     # Text, because leading zeros must survive in the filename.
     uav_id: Annotated[str, Form(pattern=r"^[0-9]{1,9}$", description="Digits only")],
     # Without a timezone: the database stores local time, as entered in the UI.
@@ -74,12 +86,18 @@ def create_report(
     video: Annotated[UploadFile, File(description="MP4 file")],
     srt: Annotated[UploadFile, File(description="SRT file")],
 ):
-    """Upload an inspection. Processing starts by itself."""
+    """Upload an inspection. Processing starts by itself.
+
+    UAV ID, inspection date/time and safe clearance together must be unique:
+    they make the filename the pipeline works with.
+    """
     for upload, extension in ((video, ".mp4"), (srt, ".srt")):
         if Path(upload.filename or "").suffix.lower() != extension:
             raise ValidationError(f"Please upload a file ending in {extension}.")
 
     report_id = row_service.create_report(
+        report_name=report_name.strip(),
+        drone_model=drone_model.strip(),
         uav_id=uav_id,
         inspection_dt=inspection_datetime,
         safe_clearance=safe_clearance,
@@ -125,7 +143,6 @@ def get_report(report_id: int):
 @router.delete("/{report_id}", status_code=204, responses=errors(404, 502))
 def delete_report(report_id: int):
     """Stop processing and delete the report with all its files."""
-    row_service.get_report(report_id)
     row_service.delete_report(report_id)
 
 

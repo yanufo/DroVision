@@ -18,8 +18,8 @@ NAME = "7_2026-01-02_030405_15"
 def env(tmp_path, monkeypatch):
     """Temp directories plus fake database and Airflow."""
     fake = Mock()
-    fake.queries.has_duplicate_report.return_value = False
-    fake.queries.create_report.return_value = 1
+    fake.queries.create_report.return_value = (1, None)
+    fake.queries.get_report_by_id.return_value = stored()
     monkeypatch.setattr(row_service, "queries", fake.queries)
     monkeypatch.setattr(row_service, "airflow", fake.airflow)
     monkeypatch.setattr(row_service, "row_status_sync", fake.sync)
@@ -29,8 +29,22 @@ def env(tmp_path, monkeypatch):
     return fake
 
 
+def stored(**values):
+    """A report as row_queries.get_report_by_id returns it."""
+    return {
+        "id": 1,
+        "filename": NAME,
+        "status": "Completed",
+        "pipeline_run_id": None,
+        "created_at": None,
+        **values,
+    }
+
+
 def create(**overrides):
     return row_service.create_report(**{
+        "report_name": "line_7",
+        "drone_model": "DrN-25",
         "uav_id": "7",
         "inspection_dt": datetime(2026, 1, 2, 3, 4, 5),
         "safe_clearance": 15,
@@ -48,13 +62,18 @@ def test_create(env):
     assert create() == 1
 
     saved = env.queries.create_report.call_args.kwargs
-    assert (saved["filename"], saved["status"]) == (NAME, "Queued")
+    assert (saved["report_name"], saved["drone_model"]) == ("line_7", "DrN-25")
+    assert saved["filename"] == NAME
     assert (config.INPUT_DIR / f"{NAME}.mp4").read_bytes() == b"video"
     assert (config.INPUT_DIR / f"{NAME}.srt").read_bytes() == b"srt"
     assert (config.INPUT_DIR / f"{NAME}.dropbox").exists()
 
 
 @pytest.mark.parametrize("field, value", [
+    ("report_name", ""),
+    ("report_name", "../x"),
+    ("drone_model", "DJI M4TD"),
+    ("drone_model", None),
     ("video", None),
     ("srt", None),
     ("uav_id", "  "),
@@ -72,13 +91,17 @@ def test_zero_clearance_is_valid(env):
     assert create(safe_clearance=0) == 1
 
 
-def test_create_rejects_duplicate(env):
-    env.queries.has_duplicate_report.return_value = True
+@pytest.mark.parametrize("taken, message", [
+    ("report_name", "name"),
+    ("filename", "UAV ID"),
+])
+def test_create_rejects_duplicate(env, taken, message):
+    env.queries.create_report.return_value = (None, taken)
 
-    with pytest.raises(DuplicateReportError):
+    with pytest.raises(DuplicateReportError, match=message):
         create()
 
-    env.queries.create_report.assert_not_called()
+    # The database refused it, so nothing may reach the pipeline.
     assert not config.INPUT_DIR.exists()
 
 
@@ -88,15 +111,14 @@ def test_delete_removes_only_this_report(env):
     (config.INPUT_DIR / f"{other}.mp4").touch()
     for name in (f"{NAME}.mp4", f"{NAME}.debug.mp4", f"{other}.mp4"):
         (config.OUTPUT_DIR / name).touch()
-    env.queries.get_all_dag_run_id.return_value = "run-1"
-    env.queries.get_all_filename.return_value = NAME
+    env.queries.get_report_by_id.return_value = stored(pipeline_run_id="run-1")
 
     row_service.delete_report(1)
 
     env.airflow.stop_airflow_run.assert_called_once_with(
         dag_id="EGATWorkflowPipeline", dag_run_id="run-1"
     )
-    env.queries.delete_from_database.assert_called_once_with(1)
+    env.queries.delete_report.assert_called_once_with(1)
     assert names(config.INPUT_DIR) == {f"{other}.mp4"}
     assert names(config.OUTPUT_DIR) == {f"{other}.mp4"}
 
@@ -107,11 +129,7 @@ def test_delete_removes_only_this_report(env):
     ("Completed", {"dag_run_id": "run-2"}, None),
 ])
 def test_delete_looks_up_an_unrecorded_run(env, status, found, stopped):
-    env.queries.get_all_dag_run_id.return_value = None
-    env.queries.get_all_filename.return_value = NAME
-    env.queries.get_report_by_id.return_value = {
-        "filename": NAME, "status": status, "created_at": None,
-    }
+    env.queries.get_report_by_id.return_value = stored(status=status)
     env.sync.find_run.return_value = found
 
     row_service.delete_report(1)
@@ -122,20 +140,17 @@ def test_delete_looks_up_an_unrecorded_run(env, status, found, stopped):
         )
     else:
         env.airflow.stop_airflow_run.assert_not_called()
-    env.queries.delete_from_database.assert_called_once_with(1)
+    env.queries.delete_report.assert_called_once_with(1)
 
 
 def test_delete_fails_when_airflow_is_unreachable(env):
-    env.queries.get_all_dag_run_id.return_value = None
-    env.queries.get_report_by_id.return_value = {
-        "filename": NAME, "status": "Processing", "created_at": None,
-    }
+    env.queries.get_report_by_id.return_value = stored(status="Processing")
     env.sync.find_run.side_effect = requests.ConnectionError("down")
 
     with pytest.raises(PipelineError):
         row_service.delete_report(1)
 
-    env.queries.delete_from_database.assert_not_called()
+    env.queries.delete_report.assert_not_called()
 
 
 def test_debug_video_found_through_the_pipeline_json(env, tmp_path):
@@ -175,7 +190,7 @@ def test_failed_save_leaves_nothing_behind(env):
     with pytest.raises(OSError):
         create(srt=BrokenUpload())
 
-    env.queries.delete_from_database.assert_called_once_with(1)
+    env.queries.delete_report.assert_called_once_with(1)
     assert names(config.INPUT_DIR) == set()
 
 

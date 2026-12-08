@@ -56,6 +56,9 @@ class FakeSolarQueries:
         del self.rows[report_id]
         return True
 
+    def delete_report(self, report_id):
+        self.rows.pop(report_id, None)
+
 
 class FakeResponse:
     def __init__(self, status_code, body=None):

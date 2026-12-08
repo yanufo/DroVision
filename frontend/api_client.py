@@ -58,6 +58,19 @@ def _get_statuses(path, report_ids):
 
 
 # ==================================================
+# REFERENCE DATA
+# ==================================================
+
+def get_drone_models(inspection_type):
+    """Drone models that may be chosen for "row" or "solar"."""
+    return _request(
+        "GET",
+        "/drone-models",
+        params={"inspection_type": inspection_type},
+    ).json()
+
+
+# ==================================================
 # RIGHT-OF-WAY
 # ==================================================
 
@@ -74,12 +87,22 @@ def get_row_statuses(report_ids):
     return _get_statuses(ROW, report_ids)
 
 
-def create_row_report(uav_id, inspection_datetime, safe_clearance, video, srt):
+def create_row_report(
+    report_name,
+    drone_model,
+    uav_id,
+    inspection_datetime,
+    safe_clearance,
+    video,
+    srt,
+):
     """video and srt are Streamlit uploads."""
     _request(
         "POST",
         ROW,
         data={
+            "report_name": report_name,
+            "drone_model": drone_model,
             "uav_id": uav_id,
             "inspection_datetime": inspection_datetime.isoformat(),
             "safe_clearance": safe_clearance,
@@ -153,7 +176,25 @@ def submit_solar_report(report_id, expected_files=None):
 
 
 def discard_solar_report(report_id):
+    """Delete an upload that was never submitted. Refused once submitted."""
+    _request("DELETE", f"{SOLAR}/{report_id}", params={"unsubmitted_only": "true"})
+
+
+def delete_solar_report(report_id):
+    """Delete the report and its files in any status, stopping any processing."""
     _request("DELETE", f"{SOLAR}/{report_id}")
+
+
+def get_solar_archive(report_ids):
+    """Return (ZIP bytes, names of missing HTML reports)."""
+    response = _request(
+        "POST",
+        f"{SOLAR}/archive",
+        json={"report_ids": report_ids},
+        timeout=LONG_TIMEOUT,
+    )
+    missing = response.headers.get("X-Missing-Files", "")
+    return response.content, [name for name in missing.split(",") if name]
 
 
 def get_solar_html(report_id):

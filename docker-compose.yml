@@ -73,7 +73,7 @@ services:
       dockerfile: Dockerfile
       target: mysql-db
 
-    container_name: row-mysql
+    container_name: drovision-mysql
     restart: unless-stopped
 
     env_file:
@@ -89,14 +89,15 @@ services:
       retries: 12
 
     volumes:
-      - mysql_data:/var/lib/mysql
+      # A new name, so that drovision_db starts on an empty volume
+      - drovision_db_data:/var/lib/mysql
 
     networks:
       - airflow-network
 
 
 volumes:
-  mysql_data:
+  drovision_db_data:
 
 networks:
   airflow-network:

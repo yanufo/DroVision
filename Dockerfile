@@ -48,7 +48,8 @@ RUN set -e; \
 # =========================
 FROM mysql:8.0 AS mysql-db
 
-COPY ./database/init.sql /docker-entrypoint-initdb.d/init.sql
+# The schema is created by database/migrations when the API starts.
+# MYSQL_DATABASE (config/.env) creates the empty database and its user.
 
 
 # =========================

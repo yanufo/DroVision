@@ -1,8 +1,8 @@
 """Applies the SQL files in database/migrations, in order, once each.
 
-init.sql creates the original tables on a new database volume. Every later
-schema change is a new numbered file in database/migrations. The API runs
-this on startup.
+001_initial_schema.sql creates every table in the empty database that the
+MySQL container makes (MYSQL_DATABASE). Every later schema change is a new
+numbered file in database/migrations. The API runs this on startup.
 
 Statements are split at ";", so a migration must not contain one inside a
 string or comment.

@@ -6,7 +6,9 @@ STATUS_OPTIONS = ["Queued", "Processing", "Failed", "Completed"]
 
 ROW_SORT = {
     "Newest First": "created",
+    "Report Name": "report_name",
     "Filename": "filename",
+    "Drone Model": "drone_model",
     "UAV ID": "uav_id",
     "Inspection Date Time": "inspection_datetime",
     "Safe Clearance Distance (m)": "safe_clearance_distance",
@@ -84,18 +86,23 @@ def render_row_filter(all_reports):
 
     with st.expander("Filters & Sort", expanded=True):
 
-        search = st.text_input("Search filename", key="row_search")
+        search = st.text_input("Search report name or filename", key="row_search")
 
-        f1, f2, f3, f4 = st.columns(4)
+        f1, f2, f3, f4, f5 = st.columns(5)
 
-        uav_ids = f1.multiselect(
+        drone_models = f1.multiselect(
+            "Drone Model",
+            options=unique_values(all_reports, "drone_model"),
+            key="row_drone",
+        )
+        uav_ids = f2.multiselect(
             "UAV ID",
             options=unique_values(all_reports, "uav_id"),
             key="row_uav",
         )
-        statuses = f2.multiselect("Status", options=STATUS_OPTIONS, key="row_status")
-        dates = f3.date_input("Inspection Date range", value=(), key="row_dates")
-        clearance = f4.slider(
+        statuses = f3.multiselect("Status", options=STATUS_OPTIONS, key="row_status")
+        dates = f4.date_input("Inspection Date range", value=(), key="row_dates")
+        clearance = f5.slider(
             "Safe Clearance Distance (m)",
             min_value=0,
             max_value=200,
@@ -105,13 +112,19 @@ def render_row_filter(all_reports):
 
         params = render_sorting("row", ROW_SORT, {
             "row_search": "",
+            "row_drone": [],
             "row_uav": [],
             "row_status": [],
             "row_dates": (),
             "row_clearance": FULL_CLEARANCE,
         })
 
-    params.update(search=search.strip(), uav_id=uav_ids, status=statuses)
+    params.update(
+        search=search.strip(),
+        drone_model=drone_models,
+        uav_id=uav_ids,
+        status=statuses,
+    )
     add_dates(params, dates)
 
     if clearance != FULL_CLEARANCE:

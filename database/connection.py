@@ -1,4 +1,5 @@
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 import mysql.connector as mysql
@@ -19,3 +20,16 @@ def get_connection():
         # Makes created_at and updated_at UTC. Inspection times are unaffected.
         time_zone="+00:00",
     )
+
+
+@contextmanager
+def transaction():
+    """Yield a dictionary cursor. Commits at the end; an exception rolls back."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor(dictionary=True)
+        yield cursor
+        conn.commit()
+    finally:
+        # Closing without a commit rolls back.
+        conn.close()

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, NaiveDatetime, StringConstrai
 Order = Literal["asc", "desc"]
 RowStatus = Literal["Queued", "Processing", "Completed", "Failed"]
 SolarStatus = Literal["Uploading", "Queued", "Processing", "Completed", "Failed"]
+InspectionType = Literal["row", "solar"]
 
 
 def text(max_length):
@@ -37,18 +38,27 @@ class ReportStatus(BaseModel):
 
 class RowReport(BaseModel):
     id: int
-    filename: str
-    uav_id: int
+    report_name: str = Field(description="Entered by the user. Display only for now.")
+    filename: str = Field(
+        description="<uav>_<date>_<time>_<clearance>, the name the pipeline uses.",
+    )
+    drone_model: str
+    uav_id: str
     inspection_datetime: datetime = Field(description="Local time, as entered.")
     safe_clearance_distance: int = Field(description="Metres.")
-    status: str
-    created_at: datetime | None = Field(description="UTC. Null for old reports.")
-    updated_at: datetime | None = Field(description="UTC. Null if never updated.")
+    status: RowStatus
+    error_message: str | None = Field(description="Why the report failed.")
+    created_at: datetime = Field(description="UTC.")
+    updated_at: datetime = Field(description="UTC.")
 
 
 class ArchiveRequest(BaseModel):
     report_ids: list[int] = Field(min_length=1)
     files: list[Literal["report", "video"]] = Field(min_length=1)
+
+
+class SolarArchiveRequest(BaseModel):
+    report_ids: list[int] = Field(min_length=1)
 
 
 class NewSolarReport(BaseModel):

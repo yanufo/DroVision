@@ -49,8 +49,12 @@ class FakeRowQueries:
             if row["status"] in ("Queued", "Processing")
         ]
 
-    def update_status(self, report_id, status, dag_run_id):
-        self.rows[report_id].update(status=status, dag_run_id=dag_run_id)
+    def update_status(self, report_id, status, pipeline_run_id, error_message=None):
+        self.rows[report_id].update(
+            status=status,
+            pipeline_run_id=pipeline_run_id,
+            error_message=error_message,
+        )
 
     def save_report_files(self, report_id, report_path, video_path, debug_path):
         self.files[report_id] = (report_path, video_path, debug_path)
@@ -73,7 +77,8 @@ def db(monkeypatch):
         "id": 1,
         "filename": NAME,
         "status": "Queued",
-        "dag_run_id": None,
+        "pipeline_run_id": None,
+        "error_message": None,
         "created_at": CREATED.replace(tzinfo=None),  # as MySQL returns it
     }
     monkeypatch.setattr(row_status_sync, "queries", fake)
@@ -81,7 +86,8 @@ def db(monkeypatch):
 
 
 def evaluate(db, after):
-    return row_status_sync.evaluate(dict(db.rows[1]), CREATED + after)
+    """(status, run ID), without the error message."""
+    return row_status_sync.evaluate(dict(db.rows[1]), CREATED + after)[:2]
 
 
 @pytest.mark.parametrize("state, status", [
@@ -116,13 +122,13 @@ def test_subfolder_without_extension_matches(airflow, db):
 
 
 def test_recorded_run_is_asked_directly(airflow, db):
-    db.rows[1]["dag_run_id"] = "run-9"
+    db.rows[1]["pipeline_run_id"] = "run-9"
     airflow.runs = [run("running", run_id="run-9", subfolder="renamed")]
     assert evaluate(db, 2 * MINUTE) == ("Processing", "run-9")
 
 
 def test_recorded_run_missing_in_airflow_fails(airflow, db):
-    db.rows[1]["dag_run_id"] = "gone"
+    db.rows[1]["pipeline_run_id"] = "gone"
     assert evaluate(db, 2 * MINUTE) == ("Failed", "gone")
 
 
@@ -131,7 +137,7 @@ def test_sync_records_run_and_status(airflow, db):
     row_status_sync.sync_once()
 
     assert db.rows[1]["status"] == "Processing"
-    assert db.rows[1]["dag_run_id"] == "run-1"
+    assert db.rows[1]["pipeline_run_id"] == "run-1"
     assert db.files == {}
 
 
@@ -168,4 +174,21 @@ def test_unreachable_airflow_changes_nothing(airflow, db):
     row_status_sync.sync_once()
 
     assert db.rows[1]["status"] == "Queued"
-    assert db.rows[1]["dag_run_id"] is None
+    assert db.rows[1]["pipeline_run_id"] is None
+
+
+def test_missing_run_records_a_reason(airflow, db):
+    # sync_once uses the real time, long after CREATED
+    row_status_sync.sync_once()
+
+    assert db.rows[1]["status"] == "Failed"
+    assert "60 minutes" in db.rows[1]["error_message"]
+
+
+def test_failed_run_records_a_reason(airflow, db):
+    airflow.runs = [run("failed")]
+    row_status_sync.sync_once()
+
+    assert (db.rows[1]["status"], db.rows[1]["error_message"]) == (
+        "Failed", "Processing failed.",
+    )

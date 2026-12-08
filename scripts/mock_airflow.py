@@ -66,9 +66,9 @@ def second_run(run_id):
 def write_report(name):
     folder = args.solar_dir / name
     metadata = json.loads((folder / "report_metadata.json").read_text(encoding="utf-8"))
-    outputs = folder / "Outputs"
+    outputs = folder / "Output"
     outputs.mkdir(exist_ok=True)
-    (outputs / "report.html").write_text(
+    (outputs / "Report.html").write_text(
         "<html><head></head><body><h1>Mock solar report</h1><pre>"
         + json.dumps(metadata, indent=2)
         + "</pre></body></html>",

@@ -1,26 +1,25 @@
 """Migrations and queries on a real MySQL server.
 
-The tests DELETE the row_database schema, so they need a throwaway server. They
+The tests DELETE the drovision_db schema, so they need a throwaway server. They
 only use TEST_DB_HOST, TEST_DB_PORT, TEST_DB_USER and TEST_DB_PASSWORD, never
 the application's own DB_* settings, and are skipped without TEST_DB_HOST.
 """
 
 import os
 from datetime import date, datetime
-from pathlib import Path
 
 import pytest
+from mysql.connector import IntegrityError
 
-from database import row_queries, solar_queries
+from database import reference_queries, row_queries, solar_queries
 from database.connection import get_connection
-from database.migrate import run_migrations, split_statements
+from database.migrate import run_migrations
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("TEST_DB_HOST"),
     reason="needs a throwaway MySQL server",
 )
 
-INIT_SQL = Path(__file__).resolve().parent.parent / "database" / "init.sql"
 WHEN = datetime(2026, 1, 2, 23, 59)
 
 
@@ -36,26 +35,31 @@ def execute(*statements):
     return rows
 
 
-def insert_row_report(name, clearance=5, status="Queued"):
-    """The same columns as before the migration."""
-    execute(f"""
-        INSERT INTO reports
-            (filename, uav_id, inspection_datetime, safe_clearance_distance, status)
-        VALUES ('{name}', 7, '{WHEN}', {clearance}, '{status}')
-    """)
-
-
 @pytest.fixture(autouse=True)
 def database(monkeypatch):
-    """A database as it was before migrations existed, with one old report."""
+    """An empty drovision_db, as the MySQL container creates it, migrated."""
     monkeypatch.setenv("DB_HOST", os.environ["TEST_DB_HOST"])
     monkeypatch.setenv("DB_PORT", os.getenv("TEST_DB_PORT", "3306"))
     monkeypatch.setenv("DB_USER", os.getenv("TEST_DB_USER", "root"))
     monkeypatch.setenv("DB_PASSWORD", os.environ["TEST_DB_PASSWORD"])
-    monkeypatch.setenv("DB_NAME", "row_database")
-    execute("DROP DATABASE row_database", *split_statements(INIT_SQL.read_text()))
-    insert_row_report("old", clearance=10)
-    assert run_migrations() == ["001_inspection_reports.sql"]
+    # Connect without a database to recreate it.
+    monkeypatch.setenv("DB_NAME", "")
+    execute("DROP DATABASE IF EXISTS drovision_db", "CREATE DATABASE drovision_db")
+    monkeypatch.setenv("DB_NAME", "drovision_db")
+    assert run_migrations() == ["001_initial_schema.sql"]
+
+
+def create_row(name="r1", uav_id="7", clearance=5, drone_model="DrN-25", when=WHEN):
+    filename = f"{uav_id}_{when:%Y-%m-%d_%H%M%S}_{clearance}"
+    return row_queries.create_report(
+        report_name=name,
+        drone_model=drone_model,
+        uav_id=uav_id,
+        inspection_datetime=when,
+        safe_clearance=clearance,
+        filename=filename,
+        input_path=f"/in/{filename}",
+    )
 
 
 def create_solar(name="a", **overrides):
@@ -70,69 +74,135 @@ def create_solar(name="a", **overrides):
     })
 
 
+def count(table):
+    return execute(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"]
+
+
 def test_migrations_run_once():
     assert run_migrations() == []
 
 
-def test_old_row_reports_survive():
-    report = row_queries.get_report_by_id(1)
+def test_drone_models_per_inspection_type():
+    assert reference_queries.get_drone_models("row") == ["DrN-25"]
+    assert reference_queries.get_drone_models("solar") == ["DJI M4T", "DJI M4TD", "DrN-25"]
+    assert reference_queries.get_drone_models("wind") == []
 
-    assert (report["filename"], report["status"]) == ("old", "Queued")
-    assert report["created_at"] is None
+
+@pytest.mark.parametrize("drone_model", ["DJI M4TD", "Unknown"])
+def test_row_refuses_other_drone_models(drone_model):
+    with pytest.raises(IntegrityError):
+        create_row(drone_model=drone_model)
+    assert count("inspection_reports") == 0
 
 
-def test_row_dag_statements_still_work():
-    insert_row_report("new")
-    execute(
-        "UPDATE reports SET status = 'Completed', dag_run_id = 'x' WHERE id = 2",
-        "INSERT INTO report_files (report_id, report_path, video_path) "
-        "VALUES (2, '/r.html', '/v.mp4')",
-    )
+def test_solar_refuses_unknown_drone_model():
+    with pytest.raises(IntegrityError):
+        create_solar(drone_model="Other")
 
-    report = row_queries.get_report_by_id(2)
-    assert (report["status"], report["report_path"]) == ("Completed", "/r.html")
+
+def test_row_create_and_read():
+    report_id, taken = create_row(uav_id="007")
+    assert taken is None
+
+    report = row_queries.get_report_by_id(report_id)
+    assert report["report_name"] == "r1"
+    assert report["filename"] == "007_2026-01-02_235900_5"
+    assert (report["uav_id"], report["drone_model"]) == ("007", "DrN-25")
+    assert (report["status"], report["safe_clearance_distance"]) == ("Queued", 5)
+    assert report["report_path"] is None
     assert report["created_at"] and report["updated_at"]
 
 
+def test_row_uniqueness():
+    create_row("r1")
+
+    # Same report name
+    assert create_row("r1", clearance=6) == (None, "report_name")
+    # Same UAV, date/time and clearance, so the same pipeline filename
+    assert create_row("r2") == (None, "filename")
+    # Any difference is enough
+    assert create_row("r3", clearance=6)[1] is None
+    assert count("inspection_reports") == 2
+
+
+def test_report_names_are_unique_per_inspection_type():
+    create_row("same")
+    assert create_solar("same") is not None
+
+
+def test_row_delete_cascades():
+    report_id, _ = create_row()
+    row_queries.save_report_files(report_id, "/r.html", "/v.mp4", None)
+
+    row_queries.delete_report(report_id)
+
+    assert count("inspection_reports") == 0
+    assert count("row_report_details") == 0
+    assert count("report_outputs") == 0
+
+
 def test_row_status_sync_queries():
-    insert_row_report("new", status="Processing")
-    insert_row_report("done", status="Completed")
+    first, _ = create_row("a", clearance=1)
+    second, _ = create_row("b", clearance=2)
+    third, _ = create_row("c", clearance=3)
+    row_queries.update_status(second, "Processing", None)
+    row_queries.update_status(third, "Completed", "run-3")
 
     unfinished = row_queries.get_unfinished_reports()
-    assert [(r["id"], r["status"], r["dag_run_id"]) for r in unfinished] == [
-        (1, "Queued", None),
-        (2, "Processing", None),
+    assert [(r["id"], r["status"], r["pipeline_run_id"]) for r in unfinished] == [
+        (first, "Queued", None),
+        (second, "Processing", None),
     ]
     assert unfinished[1]["created_at"] is not None
 
-    row_queries.update_status(2, "Completed", "run-2")
-    row_queries.save_report_files(2, "/a.html", "/a.mp4", None)
-    row_queries.save_report_files(2, "/r.html", "/v.mp4", "/d.mp4")
+    row_queries.update_status(second, "Completed", "run-2")
+    row_queries.save_report_files(second, "/a.html", "/a.mp4", None)
+    row_queries.save_report_files(second, "/r.html", "/v.mp4", "/d.mp4")
 
-    report = row_queries.get_report_by_id(2)
-    assert (report["status"], report["report_path"], report["debug_path"]) == (
-        "Completed", "/r.html", "/d.mp4",
+    report = row_queries.get_report_by_id(second)
+    assert (report["status"], report["pipeline_run_id"]) == ("Completed", "run-2")
+    assert (report["report_path"], report["video_path"], report["debug_path"]) == (
+        "/r.html", "/v.mp4", "/d.mp4",
     )
-    assert row_queries.get_all_dag_run_id(2) == "run-2"
-    assert execute("SELECT COUNT(*) AS n FROM report_files")[0]["n"] == 1
-    assert [r["id"] for r in row_queries.get_unfinished_reports()] == [1]
+    assert count("report_outputs") == 3
+    assert [r["id"] for r in row_queries.get_unfinished_reports()] == [first]
+
+    row_queries.update_status(first, "Failed", None, "No run.")
+    assert row_queries.get_report_by_id(first)["error_message"] == "No run."
+
+
+def test_status_check_constraint():
+    report_id, _ = create_row()
+    with pytest.raises(Exception):
+        row_queries.update_status(report_id, "Done", None)
 
 
 def test_row_filters_and_sorting():
-    insert_row_report("b_1", clearance=3, status="Completed")
-    insert_row_report("bx1", clearance=20)
+    create_row("old", clearance=10)
+    create_row("b_1", clearance=3)
+    create_row("bx1", clearance=20)
+    row_queries.update_status(2, "Completed", None)
 
     def names(**filters):
-        return [r["filename"] for r in row_queries.get_reports(**filters)]
+        return [r["report_name"] for r in row_queries.get_reports(**filters)]
 
     assert names() == ["bx1", "b_1", "old"]
     assert names(sort="safe_clearance_distance", order="asc") == ["b_1", "old", "bx1"]
+    assert names(sort="report_name", order="asc") == ["b_1", "bx1", "old"]
     assert names(search="b_") == ["b_1"]
+    assert names(search="900_20") == ["bx1"]  # matches the filename
     assert names(statuses=["Completed"]) == ["b_1"]
-    assert names(uav_ids=[8]) == []
+    assert names(drone_models=["DrN-25"]) == ["bx1", "b_1", "old"]
+    assert names(drone_models=["DJI M4T"]) == []
+    assert names(uav_ids=["8"]) == []
     assert names(clearance_min=10, clearance_max=10) == ["old"]
     assert len(names(date_from=date(2026, 1, 2), date_to=date(2026, 1, 2))) == 3
     assert names(date_to=date(2026, 1, 1)) == []
+
+    # Solar reports never show up here
+    create_solar("solar_one")
+    assert len(names()) == 3
+    assert row_queries.get_statuses([4]) == []
 
 
 def test_solar_lifecycle():
@@ -150,7 +220,28 @@ def test_solar_lifecycle():
     solar_queries.update_status(report_id, "run-1", "Failed", "too late")
     report = solar_queries.get_report(report_id)
     assert (report["status"], report["output_path"]) == ("Completed", "/r.html")
+    assert (report["drone_model"], report["inspection_site"]) == (
+        "DJI M4TD", "Meiji Solar Farm",
+    )
     assert report["triggered_at"] == WHEN
+
+
+def test_solar_retry_clears_the_old_report():
+    report_id = create_solar()
+    solar_queries.claim_for_processing(report_id, "run-1", WHEN)
+    solar_queries.update_status(report_id, "run-1", "Failed", "broken")
+    assert solar_queries.get_report(report_id)["error_message"] == "broken"
+
+    execute(
+        f"INSERT INTO report_outputs (report_id, kind, path) "
+        f"VALUES ({report_id}, 'report', '/old.html')"
+    )
+    assert solar_queries.claim_for_processing(report_id, "run-2", WHEN)
+
+    report = solar_queries.get_report(report_id)
+    assert (report["status"], report["error_message"], report["output_path"]) == (
+        "Queued", None, None,
+    )
 
 
 def test_discard_frees_the_name():
@@ -161,7 +252,7 @@ def test_discard_frees_the_name():
 
 def test_solar_filters():
     create_solar("a")
-    create_solar("b", uav_id="2", drone_model="Other", inspection_site="Toyota")
+    create_solar("b", uav_id="2", drone_model="DrN-25", inspection_site="Toyota")
 
     def names(**filters):
         return [r["report_name"] for r in solar_queries.get_reports(**filters)]
@@ -171,3 +262,25 @@ def test_solar_filters():
     assert names(drone_models=["DJI M4TD"]) == ["a"]
     assert names(uav_ids=["2"], statuses=["Uploading"]) == ["b"]
     assert names(sort="report_name", order="asc") == ["a", "b"]
+    assert names(sort="drone_model", order="asc") == ["a", "b"]
+
+
+@pytest.mark.parametrize("status", ["Uploading", "Queued", "Processing", "Completed"])
+def test_solar_delete_in_any_status(status):
+    report_id = create_solar()
+    if status != "Uploading":
+        solar_queries.claim_for_processing(report_id, "run-1", WHEN)
+    if status in ("Processing", "Completed"):
+        solar_queries.update_status(report_id, "run-1", status, None, "/r.html")
+
+    solar_queries.delete_report(report_id)
+
+    assert solar_queries.get_report(report_id) is None
+    assert count("solar_report_details") == 0
+    assert count("report_outputs") == 0
+
+
+def test_solar_delete_leaves_row_reports_alone():
+    row_id, _ = create_row()
+    solar_queries.delete_report(row_id)
+    assert row_queries.get_report_by_id(row_id) is not None

@@ -112,6 +112,20 @@ def test_responses_hide_internal_fields():
         assert not {"input_path", "output_path", "pipeline_run_id"} & set(body)
 
 
+@pytest.mark.parametrize("drone_model", ["DJI M4T", "DJI M4TD", "DrN-25"])
+def test_allowed_drone_models(drone_model, db):
+    assert create(drone_model=drone_model).status_code == 201
+
+
+@pytest.mark.parametrize("drone_model", ["DJI M3T", "dji m4td", "Other"])
+def test_other_drone_models_are_refused(drone_model, db):
+    response = create(drone_model=drone_model)
+
+    assert response.status_code == 400
+    assert "DJI M4T, DJI M4TD, DrN-25" in response.json()["detail"]
+    assert not db.rows
+
+
 @pytest.mark.parametrize("name", [
     "../x", "a/b", "a b", ".hidden", "-a", "a.b", "a\\b", "é", "x" * 101, "a\nb",
 ])
@@ -274,8 +288,103 @@ def test_submitted_report_cannot_be_discarded():
     create_and_upload()
     submit()
 
-    assert client.delete(f"{URL}/1").status_code == 409
+    response = client.delete(f"{URL}/1", params={"unsubmitted_only": "true"})
+
+    assert response.status_code == 409
     assert (config.SOLAR_DIR / NAME / "mapping/DJI_1.JPG").exists()
+
+
+def stop_calls(http):
+    """(DAG ID, run ID) of every run that was stopped."""
+    return [
+        tuple(call.args[1].split("/dags/")[1].split("/dagRuns/"))
+        for call in http.call_args_list
+        if call.args[0] == "PATCH"
+    ]
+
+
+@pytest.mark.parametrize("status, stops", [
+    ("Uploading", False),
+    ("Queued", True),
+    ("Processing", True),
+    ("Completed", False),
+    ("Failed", False),
+])
+def test_delete_in_any_status(http, db, status, stops):
+    create_and_upload()
+    if status != "Uploading":
+        submit()
+    db.rows[1]["status"] = status
+    run_id = db.rows[1]["pipeline_run_id"]
+
+    assert client.delete(f"{URL}/1").status_code == 204
+
+    assert not db.rows
+    assert not (config.SOLAR_DIR / NAME).exists()
+    expected = [("SolarPreprocessingPipeline", run_id)] if stops else []
+    assert stop_calls(http) == expected
+    assert create().status_code == 201
+
+
+def test_delete_stops_the_running_processing_run(http, db, monkeypatch):
+    monkeypatch.setattr(config, "SOLAR_PROCESSING_DAG_ID", "SolarProcessing")
+    create_and_upload()
+    submit()
+    db.rows[1]["status"] = "Processing"
+    run_id = db.rows[1]["pipeline_run_id"]
+
+    def airflow_api(method, url, **kwargs):
+        if method == "GET" and url.endswith("/dags/SolarProcessing/dagRuns"):
+            return FakeResponse(200, {"dag_runs": [
+                {"dag_run_id": "old", "state": "success", "start_date": None,
+                 "conf": {"report_name": "other"}},
+                {"dag_run_id": "second", "state": "running", "start_date": None,
+                 "conf": {"report_name": NAME}},
+            ]})
+        return FakeResponse(200, {})
+
+    http.side_effect = airflow_api
+
+    assert client.delete(f"{URL}/1").status_code == 204
+    assert stop_calls(http) == [
+        ("SolarPreprocessingPipeline", run_id),
+        ("SolarProcessing", "second"),
+    ]
+
+
+def test_delete_keeps_everything_when_airflow_is_unreachable(http, db):
+    create_and_upload()
+    submit()
+    db.rows[1]["status"] = "Processing"
+    http.side_effect = requests.ConnectionError("down")
+
+    response = client.delete(f"{URL}/1")
+
+    assert response.status_code == 502
+    assert 1 in db.rows
+    assert (config.SOLAR_DIR / NAME / "mapping/DJI_1.JPG").exists()
+
+
+def test_archive(db, tmp_path):
+    import io
+    import zipfile
+
+    create()
+    create(report_name="second")
+    html = tmp_path / "Report.html"
+    html.write_text("<h1>ok</h1>")
+    db.rows[1]["output_path"] = str(html)
+
+    response = client.post(f"{URL}/archive", json={"report_ids": [1, 2]})
+
+    archive = zipfile.ZipFile(io.BytesIO(response.content))
+    assert archive.read(f"{NAME}.html") == b"<h1>ok</h1>"
+    assert archive.namelist() == [f"{NAME}.html"]
+    assert response.headers["x-missing-files"] == "second.html"
+
+
+def test_archive_needs_reports():
+    assert client.post(f"{URL}/archive", json={"report_ids": []}).status_code == 422
 
 
 def test_html_report(db, tmp_path):

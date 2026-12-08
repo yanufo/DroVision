@@ -11,5 +11,5 @@ solar_layout:
   mapping: "mapping"
   thermal_eo: "thermal/EO"
   thermal_ir: "thermal/IR"
-  outputs: "Outputs"
-  report_pattern: "*.html"
+  outputs: "Output"
+  report_pattern: "Report.html"

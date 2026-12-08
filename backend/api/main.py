@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
 from backend import errors, status_sync
-from backend.api import row, solar
+from backend.api import reference, row, solar
 from backend.api.schemas import ErrorResponse
 from database.migrate import run_migrations
 
@@ -91,3 +91,4 @@ def health():
 
 app.include_router(row.router, prefix="/api/v1")
 app.include_router(solar.router, prefix="/api/v1")
+app.include_router(reference.router, prefix="/api/v1")

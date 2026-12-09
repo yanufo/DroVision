@@ -33,7 +33,7 @@ The application does not start the run, so it finds it in Airflow by `conf.Inspe
 |---|---|
 | No run yet | `Queued`; `Failed` after `ROW_START_TIMEOUT_MINUTES` (default 60) |
 | Run queued (the DAG runs one at a time) / running | `Queued` / `Processing` |
-| Run failed, or a stored run no longer exists | `Failed` |
+| Run failed, or a stored run no longer exists | `Failed`, with a [failure message](#failure-messages) |
 | Run succeeded | `Completed`, and `report_outputs` is written |
 | Airflow unreachable | Unchanged; checked again |
 
@@ -68,9 +68,9 @@ The pipeline has two DAGs, so success of the first does not mean the report is c
 
 | Airflow | Report |
 |---|---|
-| First run queued / running / failed | `Queued` / `Processing` / `Failed` |
+| First run queued / running / failed | `Queued` / `Processing` / `Failed` (with a [failure message](#failure-messages)) |
 | First run unknown 1 minute after the trigger | `Failed` |
-| Second run queued or running / failed | `Processing` / `Failed` |
+| Second run queued or running / failed | `Processing` / `Failed` (with a [failure message](#failure-messages)) |
 | Second run succeeded and the HTML report exists | `Completed` |
 | Second run succeeded, no HTML report after 5 minutes | `Failed` |
 | First run succeeded, no second run found | `Completed` when the HTML report has not changed for 60 seconds; `Failed` if there is none `SOLAR_TIMEOUT_HOURS` after the first run ended |
@@ -79,6 +79,27 @@ The pipeline has two DAGs, so success of the first does not mean the report is c
 The second run is found by `conf.report_name` in the DAG named by `SOLAR_PROCESSING_DAG_ID`. Without that setting, or if the conf lacks `report_name`, the "no second run found" rule applies: completion is still detected, but a failure of the second DAG only after the timeout.
 
 HTML reports older than the latest trigger are ignored, so a retry cannot complete with an old report.
+
+## Failure messages
+
+`error_message` is shown to users, so it says what probably went wrong and what to do. When a run fails, `backend/failure_messages.py` asks Airflow which task failed first (`upstream_failed` tasks are only consequences) and looks the message up in `failure_messages` in `config/config.yml`, by DAG ID and task ID:
+
+```yaml
+failure_messages:
+  default: 'Processing failed at the step "{step}". Try again. If it fails again, contact the administrator.'
+  EGATWorkflowPipeline:
+    read_srt: "The flight log (.srt) could not be read. Check that it belongs to the video, then upload the report again."
+```
+
+A task that is not listed gets `default`, with `{step}` the task ID in words (`generate_report` becomes "Generate report"). If Airflow cannot say which task failed, a generic message is used; the report is marked `Failed` all the same. Messages are cut to 500 characters. Failures the application detects itself (no run started, no HTML report) have fixed messages in the status sync modules.
+
+`config.yml` is mounted into the API container, so a changed message only needs an API restart. It applies to reports that fail afterwards.
+
+## Notifications
+
+A report reaching `Completed` or `Failed` adds a row to `notifications`, in the same transaction as the status change (`database/notification_queries.py`, called from `update_status` in `row_queries` and `solar_queries`). Those updates only change `Queued` and `Processing` reports, so each outcome is notified once. A failed Solar submit is notified too.
+
+The UI shows them under the 🔔 in the sidebar (`frontend/components/notifications.py`), checks every 10 seconds and shows a toast for new ones. There are no user accounts, so read or unread is shared by everyone: "Mark all as read" marks what was listed, not what arrived since.
 
 ## Database
 
@@ -93,6 +114,7 @@ The database is `drovision_db` on the `drovision-mysql` container.
 | `report_outputs` | Output files, one path per kind: `report` (HTML), `video`, `debug`. Solar has only `report` |
 | `row_report_details` | Safe clearance distance and the pipeline filename (unique) |
 | `solar_report_details` | Inspection site |
+| `notifications` | Reports that reached `Completed` or `Failed`, for the bell in the UI. `read_at` is shared by everyone |
 | `schema_migrations` | Applied migrations |
 
 A foreign key from `inspection_reports (inspection_type, drone_model_id)` to `inspection_type_drone_models` makes the database refuse a drone model that is not allowed for the type. The services check the same list first, for a readable message. `GET /api/v1/drone-models?inspection_type=` gives the list to the UI.

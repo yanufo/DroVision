@@ -229,19 +229,55 @@ def save_solar_file(report_name, dataset, filename, source):
         partial.unlink(missing_ok=True)
 
 
+def _solar_images(report_name, dataset):
+    """The complete images of a dataset."""
+    folder = solar_report_dir(report_name) / config.SOLAR_DATASETS[dataset]
+    return [
+        path
+        for path in folder.glob("*")
+        if path.is_file() and path.suffix != ".part"
+    ]
+
+
 def count_solar_files(report_name):
     """Return {dataset: number of complete images}."""
-
-    root = solar_report_dir(report_name)
-
     return {
-        dataset: sum(
-            1
-            for path in (root / folder).glob("*")
-            if path.is_file() and path.suffix != ".part"
-        )
-        for dataset, folder in config.SOLAR_DATASETS.items()
+        dataset: len(_solar_images(report_name, dataset))
+        for dataset in config.SOLAR_DATASETS
     }
+
+
+def solar_file_summary(report_name):
+    """Return {dataset: {"file_count", "total_size"}} of the complete images."""
+    summary = {}
+
+    for dataset in config.SOLAR_DATASETS:
+        images = _solar_images(report_name, dataset)
+        summary[dataset] = {
+            "file_count": len(images),
+            "total_size": sum(path.stat().st_size for path in images),
+        }
+
+    return summary
+
+
+def clear_solar_dataset(report_name, dataset):
+    """Delete the images of one dataset. Subfolders (thermal/EO, thermal/IR) stay."""
+    folder = solar_report_dir(report_name) / config.SOLAR_DATASETS[dataset]
+
+    for path in folder.glob("*"):
+        if path.is_file():
+            path.unlink(missing_ok=True)
+
+
+def rename_solar_dir(old_name, new_name):
+    """Raises FileExistsError if the new name has a folder."""
+    target = solar_report_dir(new_name)
+
+    if target.exists():
+        raise FileExistsError(target)
+
+    solar_report_dir(old_name).rename(target)
 
 
 def write_solar_metadata(report_name, metadata):

@@ -11,7 +11,7 @@ import logging
 import os
 from datetime import datetime, timedelta, timezone
 
-from backend import airflow, config, storage
+from backend import airflow, config, failure_messages, storage
 from database import row_queries as queries
 
 logger = logging.getLogger(__name__)
@@ -82,7 +82,12 @@ def evaluate(report, now):
     if run_id:
         run = airflow.get_run(config.AIRFLOW_DAG_ID, run_id)
         if run is None:
-            return "Failed", run_id, "The pipeline run was deleted in Airflow."
+            return (
+                "Failed",
+                run_id,
+                "The pipeline run was removed before it finished. "
+                "Upload the report again.",
+            )
     else:
         run = find_run(report["filename"], report["created_at"])
 
@@ -93,12 +98,16 @@ def evaluate(report, now):
             return (
                 "Failed",
                 None,
-                f"No pipeline run started within {config.ROW_START_TIMEOUT_MINUTES:g} minutes.",
+                f"Processing did not start within {config.ROW_START_TIMEOUT_MINUTES:g} minutes. "
+                "The pipeline may be stopped. Contact the administrator, "
+                "then upload the report again.",
             )
         return "Queued", None, None
 
     status = STATES.get(run["state"], "Processing")
-    error = "Processing failed." if status == "Failed" else None
+    error = None
+    if status == "Failed":
+        error = failure_messages.explain(config.AIRFLOW_DAG_ID, run["dag_run_id"])
     return status, run["dag_run_id"], error
 
 

@@ -15,6 +15,7 @@ from backend.api.schemas import (
     Order,
     ReportStatus,
     SolarArchiveRequest,
+    SolarFiles,
     SolarReport,
     SolarStatus,
     SubmitRequest,
@@ -108,6 +109,39 @@ def get_report(report_id: int):
     return solar_service.get_report(report_id)
 
 
+@router.patch(
+    "/{report_id}",
+    response_model=SolarReport,
+    responses=errors(400, 404, 409),
+)
+def update_report(report_id: int, report: NewSolarReport):
+    """Change the inspection information of a `Failed` report before retrying it.
+
+    A new report name must be unique, as when creating a report.
+    """
+    solar_service.update_report(report_id, **report.model_dump())
+    return solar_service.get_report(report_id)
+
+
+@router.get("/{report_id}/files", response_model=SolarFiles, responses=errors(404))
+def get_files(report_id: int):
+    """The images uploaded so far, per dataset."""
+    return solar_service.get_files(report_id)
+
+
+@router.delete(
+    "/{report_id}/datasets/{dataset}/files",
+    status_code=204,
+    responses=errors(404, 409),
+)
+def clear_dataset(report_id: int, dataset: Dataset):
+    """Delete the images of one dataset, to send others in their place.
+
+    Only before submitting or when the report is `Failed`.
+    """
+    solar_service.clear_dataset(report_id, dataset)
+
+
 @router.post(
     "/{report_id}/datasets/{dataset}/files",
     response_model=DatasetFiles,
@@ -124,7 +158,8 @@ def upload_files(
     """Step 2 of 3: send the images, in as many requests as you like.
 
     Filenames are kept and must be unique within a dataset. Sending a file
-    again replaces it, so a failed request can simply be repeated.
+    again replaces it, so a failed request can simply be repeated. Images can
+    also be sent when the report is `Failed`, to correct them before a retry.
 
     - `mapping`: EO images of the mapping mission
     - `thermal_eo`: EO images of the thermal mission
@@ -147,8 +182,9 @@ def upload_files(
 def submit_report(report_id: int, request: SubmitRequest):
     """Step 3 of 3: check that all images arrived and start processing.
 
-    Also retries a report with the status `Failed`. If the pipeline cannot be
-    started (502), the images are kept and the report can be submitted again.
+    Also retries a report with the status `Failed`; send `expected_files` if
+    images were changed. If the pipeline cannot be started (502), the images
+    are kept and the report can be submitted again.
     """
     expected = request.expected_files
     solar_service.submit_report(report_id, expected and expected.model_dump())

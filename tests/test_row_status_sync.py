@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import config, row_status_sync
+from backend import config, failure_messages, row_status_sync
 
 NAME = "7_2026-01-02_030405_15"
 CREATED = datetime(2026, 1, 2, 3, 0, tzinfo=timezone.utc)
@@ -25,6 +25,11 @@ def run(state, run_id="run-1", when=CREATED + MINUTE, subfolder=f"{NAME}.dropbox
 class FakeAirflow:
     def __init__(self):
         self.runs = []
+        self.failed_tasks = []
+
+    def get_failed_tasks(self, dag_id, run_id):
+        assert (dag_id, run_id) == ("EGATWorkflowPipeline", "run-1")
+        return self.failed_tasks
 
     def get_recent_runs(self, dag_id):
         assert dag_id == "EGATWorkflowPipeline"
@@ -64,6 +69,10 @@ class FakeRowQueries:
 def airflow(monkeypatch, tmp_path):
     fake = FakeAirflow()
     monkeypatch.setattr(row_status_sync, "airflow", fake)
+    monkeypatch.setattr(failure_messages, "airflow", fake)
+    monkeypatch.setattr(config, "FAILURE_MESSAGES", {
+        "EGATWorkflowPipeline": {"read_srt": "Check the .srt file."},
+    })
     monkeypatch.setattr(config, "INPUT_DIR", tmp_path / "in")
     monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path / "out")
     monkeypatch.setattr(config, "ROW_START_TIMEOUT_MINUTES", 60)
@@ -185,10 +194,18 @@ def test_missing_run_records_a_reason(airflow, db):
     assert "60 minutes" in db.rows[1]["error_message"]
 
 
-def test_failed_run_records_a_reason(airflow, db):
+def test_failed_run_records_the_cause(airflow, db):
     airflow.runs = [run("failed")]
+    airflow.failed_tasks = [{"task_id": "read_srt"}]
     row_status_sync.sync_once()
 
     assert (db.rows[1]["status"], db.rows[1]["error_message"]) == (
-        "Failed", "Processing failed.",
+        "Failed", "Check the .srt file.",
     )
+
+
+def test_failed_run_without_a_known_task(airflow, db):
+    airflow.runs = [run("failed")]
+    row_status_sync.sync_once()
+
+    assert db.rows[1]["error_message"] == failure_messages.UNKNOWN_CAUSE

@@ -12,6 +12,25 @@ from frontend.components.status import refresh_statuses
 COL_WEIGHTS = [1, 4, 2, 2, 3, 2, 2]
 
 
+def open_row_report(rid):
+    """Preview a completed report, or say why it cannot be previewed."""
+
+    try:
+        latest_report = api_client.get_row_report(rid)
+    except ApiError as error:
+        st.error(str(error))
+        return
+
+    if latest_report["status"] == "Completed":
+        preview_dialog(rid)
+
+    elif latest_report["status"] == "Failed":
+        st.error(latest_report["error_message"] or "Processing failed.")
+
+    else:
+        st.warning(f"Report is currently {latest_report['status']}.")
+
+
 def display_table(reports):
 
     if reports:
@@ -94,30 +113,7 @@ def display_table(reports):
             )
 
             if clicked:
-
-                try:
-                    latest_report = api_client.get_row_report(rid)
-                except ApiError as error:
-                    st.error(str(error))
-                    st.stop()
-
-                if latest_report["status"] == "Completed":
-
-                    preview_dialog(rid)
-
-                elif latest_report["status"] == "Failed":
-
-                    st.error(
-                        latest_report["error_message"]
-                        or "Processing failed."
-                    )
-
-                else:
-
-                    st.warning(
-                        f"Report is currently "
-                        f"{latest_report['status']}."
-                    )
+                open_row_report(rid)
 
             # ----------------------------------
             # Drone model and UAV

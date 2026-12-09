@@ -8,6 +8,7 @@ from mysql.connector import IntegrityError
 
 from database.connection import transaction
 from database.filters import Filter, order_by
+from database.notification_queries import add_if_finished
 from database.report_queries import (
     COMMON_COLUMNS,
     DRONE_MODEL_JOIN,
@@ -167,6 +168,10 @@ def get_unfinished_reports():
 
 
 def update_status(report_id, status, pipeline_run_id, error_message=None):
+    """Record the progress of a run. Does nothing if the report is finished.
+
+    Reaching Completed or Failed adds a notification.
+    """
     with transaction() as cursor:
         cursor.execute(
             """
@@ -174,10 +179,14 @@ def update_status(report_id, status, pipeline_run_id, error_message=None):
             SET status = %s,
                 pipeline_run_id = %s,
                 error_message = %s
-            WHERE id = %s AND inspection_type = 'row'
+            WHERE id = %s
+              AND inspection_type = 'row'
+              AND status IN ('Queued', 'Processing')
             """,
             (status, pipeline_run_id, error_message, report_id),
         )
+        if cursor.rowcount == 1:
+            add_if_finished(cursor, report_id, status, error_message)
 
 
 def save_report_files(report_id, report_path, video_path, debug_path):

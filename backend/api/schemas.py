@@ -98,6 +98,18 @@ class DatasetFiles(BaseModel):
     file_count: int = Field(description="Images now in the dataset.")
 
 
+class DatasetSummary(BaseModel):
+    file_count: int
+    total_size: int = Field(description="Bytes.")
+
+
+class SolarFiles(BaseModel):
+    """The images on the server, per dataset."""
+    mapping: DatasetSummary
+    thermal_eo: DatasetSummary
+    thermal_ir: DatasetSummary
+
+
 class ExpectedFiles(BaseModel):
     mapping: int = Field(ge=1)
     thermal_eo: int = Field(ge=1)
@@ -122,3 +134,25 @@ class StorageEstimate(BaseModel):
         description="Bytes the report may need: uploads, processing files and a margin.",
     )
     sufficient: bool = Field(description="Whether free is at least required.")
+
+
+class Notification(BaseModel):
+    id: int
+    report_id: int
+    inspection_type: InspectionType
+    report_name: str
+    status: Literal["Completed", "Failed"]
+    message: str | None = Field(description="Why the report failed. None when Completed.")
+    created_at: datetime = Field(description="UTC.")
+    is_read: bool
+
+
+class Notifications(BaseModel):
+    unread: int = Field(description="Unread notifications in total, not only those listed.")
+    items: list[Notification] = Field(description="Newest first.")
+
+
+class MarkRead(BaseModel):
+    up_to_id: int = Field(
+        description="Notifications with this ID or lower become read. Newer ones stay unread.",
+    )

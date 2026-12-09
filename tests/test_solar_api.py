@@ -423,3 +423,123 @@ def test_upload_refused_when_disk_is_full(monkeypatch):
     assert response.status_code == 507
     assert response.json()["code"] == "insufficient_storage"
     assert not list((config.SOLAR_DIR / NAME / "mapping").iterdir())
+
+
+# ==================================================
+# CHANGING A FAILED REPORT BEFORE RETRYING
+# ==================================================
+
+def create_failed(db):
+    create_and_upload()
+    submit()
+    db.rows[1].update(status="Failed", error_message="Mapping data could not be used.")
+
+
+def test_files_summary():
+    create_and_upload()
+
+    assert client.get(f"{URL}/1/files").json() == {
+        "mapping": {"file_count": 2, "total_size": 10},
+        "thermal_eo": {"file_count": 1, "total_size": 5},
+        "thermal_ir": {"file_count": 1, "total_size": 5},
+    }
+
+
+def test_failed_report_can_be_changed(db):
+    create_failed(db)
+    changes = {**REPORT, "report_name": "renamed", "inspection_site": "Other Farm",
+               "uav_id": "42"}
+
+    response = client.patch(f"{URL}/1", json=changes)
+
+    assert response.status_code == 200
+    assert response.json()["report_name"] == "renamed"
+    assert response.json()["inspection_site"] == "Other Farm"
+    assert not (config.SOLAR_DIR / NAME).exists()
+    assert (config.SOLAR_DIR / "renamed/mapping/DJI_1.JPG").exists()
+    assert db.rows[1]["input_path"] == str(config.SOLAR_DIR / "renamed")
+
+
+def test_changed_report_is_retried_with_its_new_information(http, db):
+    create_failed(db)
+    client.patch(f"{URL}/1", json={**REPORT, "report_name": "renamed"})
+
+    assert client.post(f"{URL}/1/submit", json={}).status_code == 202
+
+    metadata = json.loads((config.SOLAR_DIR / "renamed/report_metadata.json").read_text())
+    assert metadata["report_name"] == "renamed"
+    assert http.call_args.kwargs["json"]["conf"] == {"report_name": "renamed"}
+
+
+def test_rename_to_taken_name_is_refused(db):
+    create_failed(db)
+    assert create(report_name="taken").status_code == 201
+
+    response = client.patch(f"{URL}/1", json={**REPORT, "report_name": "taken"})
+
+    assert (response.status_code, response.json()["code"]) == (409, "duplicate_report")
+    assert (config.SOLAR_DIR / NAME / "mapping/DJI_1.JPG").exists()
+    assert db.rows[1]["report_name"] == NAME
+
+
+def test_rename_refused_by_database_restores_folder(db, monkeypatch):
+    create_failed(db)
+    monkeypatch.setattr(db, "update_details", lambda *args, **kwargs: None)
+
+    response = client.patch(f"{URL}/1", json={**REPORT, "report_name": "renamed"})
+
+    assert response.status_code == 409
+    assert (config.SOLAR_DIR / NAME / "mapping/DJI_1.JPG").exists()
+    assert not (config.SOLAR_DIR / "renamed").exists()
+
+
+@pytest.mark.parametrize("status", ["Uploading", "Queued", "Processing", "Completed"])
+def test_only_failed_report_can_be_changed(db, status):
+    create_and_upload()
+    db.rows[1]["status"] = status
+
+    response = client.patch(f"{URL}/1", json={**REPORT, "uav_id": "42"})
+
+    assert (response.status_code, response.json()["code"]) == (409, "invalid_state")
+
+
+def test_invalid_change_is_refused(db):
+    create_failed(db)
+
+    assert client.patch(f"{URL}/1", json={**REPORT, "report_name": "../x"}).status_code == 400
+    assert client.patch(f"{URL}/1", json={**REPORT, "drone_model": "Other"}).status_code == 400
+
+
+def test_dataset_of_failed_report_can_be_replaced(http, db):
+    create_failed(db)
+
+    assert client.delete(f"{URL}/1/datasets/mapping/files").status_code == 204
+    assert upload("mapping", "NEW_1.JPG").json() == {"file_count": 1}
+
+    response = submit({**COUNTS, "mapping": 1})
+
+    assert response.status_code == 202
+    mapping = config.SOLAR_DIR / NAME / "mapping"
+    assert sorted(p.name for p in mapping.iterdir()) == ["NEW_1.JPG"]
+    assert (config.SOLAR_DIR / NAME / "thermal/EO/DJI_1_V.JPG").exists()
+
+
+def test_retry_with_wrong_counts_is_refused(http, db):
+    create_failed(db)
+    client.delete(f"{URL}/1/datasets/mapping/files")
+    upload("mapping", "NEW_1.JPG")
+    http.reset_mock()
+
+    assert submit().status_code == 400
+    assert db.rows[1]["status"] == "Failed"
+    http.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["Queued", "Processing", "Completed"])
+def test_dataset_cannot_be_cleared_while_submitted(db, status):
+    create_and_upload()
+    submit()
+    db.rows[1]["status"] = status
+
+    assert client.delete(f"{URL}/1/datasets/mapping/files").status_code == 409
+    assert (config.SOLAR_DIR / NAME / "mapping/DJI_1.JPG").exists()

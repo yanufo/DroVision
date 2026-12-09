@@ -11,10 +11,11 @@ def allowed_drone_models(inspection_type):
     return api_client.get_drone_models(inspection_type)
 
 
-def drone_model_select(inspection_type, key):
+def drone_model_select(inspection_type, key, default=None):
     """A selectbox with the drone models allowed for the inspection type.
 
-    Returns the chosen name, or None if the list cannot be loaded.
+    default is preselected if it is allowed. Returns the chosen name, or None
+    if the list cannot be loaded.
     """
     try:
         options = allowed_drone_models(inspection_type)
@@ -22,4 +23,5 @@ def drone_model_select(inspection_type, key):
         st.error(f"Could not load the drone models: {error}")
         return None
 
-    return st.selectbox("Drone Model", options=options, index=0, key=key)
+    index = options.index(default) if default in options else 0
+    return st.selectbox("Drone Model", options=options, index=index, key=key)

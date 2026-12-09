@@ -7,6 +7,7 @@ from mysql.connector import IntegrityError
 
 from database.connection import transaction
 from database.filters import Filter, order_by
+from database.notification_queries import add_if_finished
 from database.report_queries import (
     COMMON_COLUMNS,
     DRONE_MODEL_JOIN,
@@ -124,6 +125,57 @@ def create_report(
         raise
 
 
+def update_details(
+    report_id,
+    report_name,
+    uav_id,
+    inspection_datetime,
+    drone_model,
+    inspection_site,
+    input_path,
+):
+    """Change the inspection information of a Failed report.
+
+    Returns None if the report name is taken, False if the report is no
+    longer Failed, else True.
+    """
+    try:
+        with transaction() as cursor:
+            cursor.execute(
+                """
+                UPDATE inspection_reports
+                SET report_name = %s,
+                    uav_id = %s,
+                    drone_model_id = (SELECT id FROM drone_models WHERE name = %s),
+                    inspection_datetime = %s,
+                    input_path = %s
+                WHERE id = %s
+                  AND inspection_type = 'solar'
+                  AND status = 'Failed'
+                """,
+                (report_name, uav_id, drone_model, inspection_datetime, input_path, report_id),
+            )
+            # rowcount counts changed rows only, so check the status separately.
+            cursor.execute(
+                """
+                SELECT 1 FROM inspection_reports
+                WHERE id = %s AND inspection_type = 'solar' AND status = 'Failed'
+                """,
+                (report_id,),
+            )
+            if cursor.fetchone() is None:
+                return False
+            cursor.execute(
+                "UPDATE solar_report_details SET inspection_site = %s WHERE report_id = %s",
+                (inspection_site, report_id),
+            )
+            return True
+    except IntegrityError as error:
+        if duplicate_key(error) == "unique_report_name":
+            return None
+        raise
+
+
 def claim_for_processing(report_id, run_id, triggered_at):
     """Mark the report Queued. Returns False if it was already submitted.
 
@@ -151,7 +203,10 @@ def claim_for_processing(report_id, run_id, triggered_at):
 
 
 def update_status(report_id, run_id, status, error_message=None, output_path=None):
-    """Record the progress of a run. Does nothing if the run is finished or replaced."""
+    """Record the progress of a run. Does nothing if the run is finished or replaced.
+
+    Reaching Completed or Failed adds a notification.
+    """
     with transaction() as cursor:
         cursor.execute(
             """
@@ -165,6 +220,7 @@ def update_status(report_id, run_id, status, error_message=None, output_path=Non
         )
         if cursor.rowcount == 1:
             save_outputs(cursor, report_id, {"report": output_path})
+            add_if_finished(cursor, report_id, status, error_message)
 
 
 def delete_unsubmitted(report_id):

@@ -25,3 +25,17 @@ storage:
   # into the API container (e.g. /mnt/c:/host/c:ro). Inside WSL, free space
   # shows the virtual disk's size limit, not what Windows actually has free.
   # host_drive: "/host/c"
+
+# What users are told when a pipeline run fails, by the Airflow task that
+# failed: DAG ID -> task ID -> message. Say what probably went wrong and what
+# to do. A failed task that is not listed gets "default", where {step} is the
+# task ID in words (generate_report -> "Generate report").
+# Replace the example task IDs with the real ones from the DAGs.
+failure_messages:
+  default: 'Processing failed at the step "{step}". Try again. If it fails again, contact the administrator.'
+  EGATWorkflowPipeline:
+    example_read_srt: "The flight log (.srt) could not be read. Check the format and that it belongs to the video, then try again."
+  SolarPreprocessingPipeline:
+    ValidateMapping: "Mapping data could not be used. Check the format and for missing/extra metadata files."
+    ValidateThermal: "Thermal data could not be used. Check the format and for incomplete EO/IR image pairs as well as missing/extra metadata file."
+

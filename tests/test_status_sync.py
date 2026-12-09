@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import config, status_sync
+from backend import config, failure_messages, status_sync
 from tests.fakes import FakeSolarQueries
 
 TRIGGERED = datetime(2026, 1, 2, 3, 0, tzinfo=timezone.utc)
@@ -16,6 +16,8 @@ class FakeAirflow:
     def __init__(self):
         self.first = None
         self.second = []
+        self.failed_tasks = []
+        self.asked_for_tasks = []
 
     def get_run(self, dag_id, run_id):
         if isinstance(self.first, Exception):
@@ -25,11 +27,20 @@ class FakeAirflow:
     def get_recent_runs(self, dag_id):
         return self.second
 
+    def get_failed_tasks(self, dag_id, run_id):
+        self.asked_for_tasks.append((dag_id, run_id))
+        return self.failed_tasks
+
 
 @pytest.fixture
 def airflow(tmp_path, monkeypatch):
     fake = FakeAirflow()
     monkeypatch.setattr(status_sync, "airflow", fake)
+    monkeypatch.setattr(failure_messages, "airflow", fake)
+    monkeypatch.setattr(config, "FAILURE_MESSAGES", {
+        config.SOLAR_PREPROCESSING_DAG_ID: {"read_images": "Check the images."},
+        "Second": {"make_map": "Mapping failed."},
+    })
     monkeypatch.setattr(config, "SOLAR_DIR", tmp_path)
     monkeypatch.setattr(config, "SOLAR_PROCESSING_DAG_ID", "Second")
     return fake
@@ -143,10 +154,26 @@ def db(monkeypatch):
 
 def test_sync_updates_the_database(airflow, db):
     airflow.first = run("failed")
+    airflow.failed_tasks = [{"task_id": "read_images"}]
     status_sync.sync_once()
 
     assert db.rows[1]["status"] == "Failed"
-    assert db.rows[1]["error_message"] == "Preprocessing failed."
+    assert db.rows[1]["error_message"] == "Check the images."
+    assert airflow.asked_for_tasks == [("SolarPreprocessingPipeline", "run-1")]
+
+
+def test_second_run_failure_explains_the_second_run(airflow):
+    airflow.first = run("success", DONE)
+    airflow.second = [{**run("failed"), "dag_run_id": "second-1"}]
+    airflow.failed_tasks = [{"task_id": "make_map"}]
+
+    assert evaluate(60 * MINUTE) == ("Failed", "Mapping failed.", None)
+    assert airflow.asked_for_tasks == [("Second", "second-1")]
+
+
+def test_failure_without_a_known_task(airflow):
+    airflow.first = run("failed")
+    assert evaluate(60 * MINUTE)[1] == failure_messages.UNKNOWN_CAUSE
 
 
 def test_unreachable_airflow_changes_nothing(airflow, db):

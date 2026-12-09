@@ -18,6 +18,7 @@ with open(CONFIG_DIR / "config.yml", "r") as f:
 _directories = _settings["directories"]
 _solar_layout = _settings.get("solar_layout") or {}
 _storage = _settings.get("storage") or {}
+_failure_messages = dict(_settings.get("failure_messages") or {})
 
 
 # Right-of-Way ------------------------------------------------------
@@ -82,3 +83,17 @@ SOLAR_TIMEOUT_HOURS = float(os.getenv("SOLAR_TIMEOUT_HOURS") or 24)
 # A Right-of-Way report fails if Airflow shows no run for it this long after
 # the upload. The run is started by the .dropbox file, outside this application.
 ROW_START_TIMEOUT_MINUTES = float(os.getenv("ROW_START_TIMEOUT_MINUTES") or 60)
+
+
+# Failure messages --------------------------------------------------
+
+# Shown to users when a run fails: {DAG ID: {task ID: message}}.
+# {step} in the default is replaced by the failed step's name.
+DEFAULT_FAILURE_MESSAGE = _failure_messages.pop(
+    "default",
+    'Processing failed at the step "{step}". Try again. If it fails again, '
+    "contact the administrator.",
+)
+FAILURE_MESSAGES = {
+    dag_id: dict(tasks or {}) for dag_id, tasks in _failure_messages.items()
+}

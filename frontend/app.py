@@ -1,5 +1,6 @@
 import streamlit as st
 
+from frontend.components.notifications import notification_bell
 from frontend.paths import IMAGES_DIR
 
 is_dark = st.context.theme.type == "dark"
@@ -33,9 +34,6 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# App's version number
-__version__ = "0.2.0"
-st.sidebar.caption(f"Version {__version__}")
 
 
 home = st.Page(
@@ -62,5 +60,13 @@ pg = st.navigation([
     row_reports,
     solar_reports,
 ])
+
+# Every page: finished and failed reports
+with st.sidebar:
+    notification_bell()
+
+# App's version number
+__version__ = "0.2.0"
+st.sidebar.caption(f"Version {__version__}")
 
 pg.run()

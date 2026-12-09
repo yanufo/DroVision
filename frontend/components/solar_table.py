@@ -7,6 +7,7 @@ from frontend.api_client import ApiError
 from frontend.components.download import solar_download_dialog
 from frontend.components.preview import inject_preview_drawer_css, themed_html
 from frontend.components.report_actions import action_bar, checkbox_key
+from frontend.components.solar_upload import solar_form, start_retry
 from frontend.components.status import refresh_statuses
 
 COL_WEIGHTS = [1, 4, 4, 2, 2, 3, 2]
@@ -60,9 +61,17 @@ def solar_report_dialog(report_id):
         elif report["status"] == "Failed":
             st.error(report["error_message"] or "Processing failed.")
 
-            if st.button("Try again", type="primary"):
-                api_client.submit_solar_report(report_id)
-                st.rerun()
+            if st.session_state.get("solar_retry") == report_id:
+                # Correct the information or images, then regenerate.
+                solar_form(report)
+            else:
+                # A callback, because st.rerun() would close the dialog.
+                st.button(
+                    "Try again",
+                    type="primary",
+                    on_click=start_retry,
+                    args=(report_id,),
+                )
 
         elif report["status"] == "Uploading":
             st.info(
@@ -116,6 +125,8 @@ def display_solar_table(reports):
             key=f"solar_open_{report['id']}",
             use_container_width=True,
         ):
+            # Open on the report, not on a retry form left open earlier.
+            st.session_state.solar_retry = None
             solar_report_dialog(report["id"])
 
         # text(), because these were typed by users and are not Markdown

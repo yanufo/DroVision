@@ -89,3 +89,18 @@ def get_recent_runs(dag_id):
     )
     response.raise_for_status()
     return response.json()["dag_runs"]
+
+
+def get_failed_tasks(dag_id, run_id):
+    """Return the run's failed task instances, the earliest failure first.
+
+    Tasks that only failed because an earlier one did (upstream_failed) are
+    left out: they are not the cause.
+    """
+    response = _request("GET", f"dags/{dag_id}/dagRuns/{run_id}/taskInstances")
+    response.raise_for_status()
+    failed = [
+        task for task in response.json()["task_instances"]
+        if task.get("state") == "failed"
+    ]
+    return sorted(failed, key=lambda task: task.get("end_date") or "")

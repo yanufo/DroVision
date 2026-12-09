@@ -44,6 +44,11 @@ def get_report(report_id):
     return report
 
 
+def get_files(report_id):
+    """Return {dataset: {"file_count", "total_size"}} of the uploaded images."""
+    return storage.solar_file_summary(get_report(report_id)["report_name"])
+
+
 def get_statuses(report_ids):
     """Return {report id: status}."""
     return {row["id"]: row["status"] for row in queries.get_statuses(report_ids)}
@@ -119,10 +124,7 @@ def add_files(report_id, dataset, files):
     A file that was already uploaded is replaced, so clients can retry.
     """
 
-    report = get_report(report_id)
-
-    if report["status"] != "Uploading":
-        raise ReportStateError("Files can only be added before submitting the report.")
+    report = _editable_files(report_id)
 
     for filename, _ in files:
         check_filename(filename)
@@ -136,6 +138,82 @@ def add_files(report_id, dataset, files):
         storage.save_solar_file(report["report_name"], dataset, filename, source)
 
     return storage.count_solar_files(report["report_name"])[dataset]
+
+
+def _editable_files(report_id):
+    """The report, if its images may change: before submitting, or after a failure."""
+
+    report = get_report(report_id)
+
+    if report["status"] not in ("Uploading", "Failed"):
+        raise ReportStateError(
+            "Images can only be changed before submitting the report or after it failed."
+        )
+
+    return report
+
+
+def clear_dataset(report_id, dataset):
+    """Delete the images of one dataset, to upload others in their place."""
+    report = _editable_files(report_id)
+    storage.clear_solar_dataset(report["report_name"], dataset)
+
+
+def update_report(
+    report_id,
+    report_name,
+    uav_id,
+    inspection_datetime,
+    drone_model,
+    inspection_site,
+):
+    """Change the inspection information of a Failed report, before retrying it.
+
+    A new report name also renames the report's folder.
+    """
+
+    report = get_report(report_id)
+
+    if report["status"] != "Failed":
+        raise ReportStateError("Only a failed report can be changed.")
+
+    validation.check_report_name(report_name)
+    validation.check_drone_model(INSPECTION_TYPE, drone_model)
+
+    old_name = report["report_name"]
+    renamed = report_name != old_name
+
+    if renamed:
+        try:
+            storage.rename_solar_dir(old_name, report_name)
+        except FileExistsError as error:
+            raise DuplicateReportError(
+                "A folder with this report name already exists."
+            ) from error
+
+    try:
+        updated = queries.update_details(
+            report_id=report_id,
+            report_name=report_name,
+            uav_id=uav_id,
+            inspection_datetime=inspection_datetime,
+            drone_model=drone_model,
+            inspection_site=inspection_site,
+            input_path=str(storage.solar_report_dir(report_name)),
+        )
+    except Exception:
+        if renamed:
+            storage.rename_solar_dir(report_name, old_name)
+        raise
+
+    if updated is not True and renamed:
+        storage.rename_solar_dir(report_name, old_name)
+
+    if updated is None:
+        raise DuplicateReportError("A report with this name already exists.")
+
+    if updated is False:
+        raise ReportStateError("Only a failed report can be changed.")
 
 
 def discard_report(report_id):
@@ -237,7 +315,7 @@ def check_files(report, expected_files):
             raise ValidationError(f"The dataset '{dataset}' has no images.")
 
     if expected_files is None:
-        # A retry: the files were checked the first time and cannot change.
+        # A retry without changes: the files were checked the first time.
         if report["status"] == "Uploading":
             raise ValidationError("Please state the expected number of files.")
     elif counts != expected_files:

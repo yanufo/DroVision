@@ -12,7 +12,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from backend import airflow, config, row_status_sync, storage
+from backend import airflow, config, failure_messages, row_status_sync, storage
 from database import solar_queries as queries
 
 logger = logging.getLogger(__name__)
@@ -60,13 +60,21 @@ def evaluate(report, now):
     if first is None:
         if now - triggered_at < TRIGGER_GRACE:
             return "Queued", None, None
-        return "Failed", "The processing pipeline has no record of this report.", None
+        return (
+            "Failed",
+            "The processing pipeline did not accept the report. "
+            "Try again. If it fails again, contact the administrator.",
+            None,
+        )
 
     if first["state"] == "queued":
         return "Queued", None, None
 
     if first["state"] == "failed":
-        return "Failed", "Preprocessing failed.", None
+        message = failure_messages.explain(
+            config.SOLAR_PREPROCESSING_DAG_ID, report["pipeline_run_id"]
+        )
+        return "Failed", message, None
 
     if first["state"] != "success":
         return "Processing", None, None
@@ -74,7 +82,10 @@ def evaluate(report, now):
     second = find_processing_run(report["report_name"], triggered_at)
 
     if second is not None and second["state"] == "failed":
-        return "Failed", "Processing failed.", None
+        message = failure_messages.explain(
+            config.SOLAR_PROCESSING_DAG_ID, second.get("dag_run_id")
+        )
+        return "Failed", message, None
 
     if second is not None and second["state"] != "success":
         return "Processing", None, None
@@ -87,7 +98,12 @@ def evaluate(report, now):
             return "Completed", None, str(html)
         ended = parse_time(second.get("end_date")) or now
         if now - ended > OUTPUT_GRACE:
-            return "Failed", "Processing finished without an HTML report.", None
+            return (
+                "Failed",
+                "Processing finished, but no report was produced. "
+                "Try again. If it fails again, contact the administrator.",
+                None,
+            )
         return "Processing", None, None
 
     if html is not None:
@@ -97,7 +113,12 @@ def evaluate(report, now):
 
     ended = parse_time(first.get("end_date")) or now
     if now - ended > timedelta(hours=config.SOLAR_TIMEOUT_HOURS):
-        return "Failed", "No HTML report was generated in time.", None
+        return (
+            "Failed",
+            f"No report was produced within {config.SOLAR_TIMEOUT_HOURS:g} hours. "
+            "The pipeline may have stopped. Contact the administrator, then try again.",
+            None,
+        )
 
     return "Processing", None, None
 

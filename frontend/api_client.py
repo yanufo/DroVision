@@ -167,6 +167,21 @@ def create_solar_report(**parameters):
     return _request("POST", SOLAR, json=parameters).json()["id"]
 
 
+def get_solar_files(report_id):
+    """Return {dataset: {"file_count", "total_size"}} of the uploaded images."""
+    return _request("GET", f"{SOLAR}/{report_id}/files").json()
+
+
+def update_solar_report(report_id, **parameters):
+    """Change the inspection information of a Failed report."""
+    _request("PATCH", f"{SOLAR}/{report_id}", json=parameters)
+
+
+def clear_solar_dataset(report_id, dataset):
+    """Delete a dataset's images, before uploading others in their place."""
+    _request("DELETE", f"{SOLAR}/{report_id}/datasets/{dataset}/files")
+
+
 def upload_solar_files(report_id, dataset, files):
     """files are (filename, file object) pairs."""
     _request(
@@ -178,7 +193,8 @@ def upload_solar_files(report_id, dataset, files):
 
 
 def submit_solar_report(report_id, expected_files=None):
-    """Start processing. expected_files is not needed to retry a failed report."""
+    """Start processing. expected_files may be left out to retry a failed
+    report whose images did not change."""
     _request(
         "POST",
         f"{SOLAR}/{report_id}/submit",
@@ -211,3 +227,17 @@ def get_solar_archive(report_ids):
 
 def get_solar_html(report_id):
     return _get_file(f"{SOLAR}/{report_id}/files/report")
+
+
+# ==================================================
+# NOTIFICATIONS
+# ==================================================
+
+def get_notifications(limit=20):
+    """Return {"unread": count, "items": newest first}."""
+    return _request("GET", "/notifications", params={"limit": limit}).json()
+
+
+def mark_notifications_read(up_to_id):
+    """Mark notifications up to this ID as read, for everyone."""
+    _request("POST", "/notifications/read", json={"up_to_id": up_to_id})

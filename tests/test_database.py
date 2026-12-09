@@ -11,7 +11,7 @@ from datetime import date, datetime
 import pytest
 from mysql.connector import IntegrityError
 
-from database import reference_queries, row_queries, solar_queries
+from database import notification_queries, reference_queries, row_queries, solar_queries
 from database.connection import get_connection
 from database.migrate import run_migrations
 
@@ -46,7 +46,7 @@ def database(monkeypatch):
     monkeypatch.setenv("DB_NAME", "")
     execute("DROP DATABASE IF EXISTS drovision_db", "CREATE DATABASE drovision_db")
     monkeypatch.setenv("DB_NAME", "drovision_db")
-    assert run_migrations() == ["001_initial_schema.sql"]
+    assert run_migrations() == ["001_initial_schema.sql", "002_notifications.sql"]
 
 
 def create_row(name="r1", uav_id="7", clearance=5, drone_model="DrN-25", when=WHEN):
@@ -244,6 +244,57 @@ def test_solar_retry_clears_the_old_report():
     )
 
 
+def failed_solar(name="a"):
+    report_id = create_solar(name)
+    solar_queries.claim_for_processing(report_id, "run-1", WHEN)
+    solar_queries.update_status(report_id, "run-1", "Failed", "broken")
+    return report_id
+
+
+def update_solar(report_id, name="b", **overrides):
+    return solar_queries.update_details(**{
+        "report_id": report_id,
+        "report_name": name,
+        "uav_id": "42",
+        "inspection_datetime": WHEN,
+        "drone_model": "DrN-25",
+        "inspection_site": "Toyota",
+        "input_path": f"/data/solar/{name}",
+        **overrides,
+    })
+
+
+def test_solar_failed_report_can_be_changed():
+    report_id = failed_solar()
+
+    assert update_solar(report_id) is True
+
+    report = solar_queries.get_report(report_id)
+    assert report["report_name"] == "b"
+    assert report["uav_id"] == "42"
+    assert report["drone_model"] == "DrN-25"
+    assert report["inspection_site"] == "Toyota"
+    assert report["input_path"] == "/data/solar/b"
+    assert report["status"] == "Failed"
+    # Saving the same values again is no error
+    assert update_solar(report_id) is True
+
+
+def test_solar_change_to_taken_name():
+    create_solar("taken")
+    report_id = failed_solar()
+
+    assert update_solar(report_id, "taken") is None
+    assert solar_queries.get_report(report_id)["report_name"] == "a"
+
+
+def test_solar_only_failed_report_can_be_changed():
+    report_id = create_solar()
+
+    assert update_solar(report_id) is False
+    assert solar_queries.get_report(report_id)["report_name"] == "a"
+
+
 def test_discard_frees_the_name():
     assert solar_queries.delete_unsubmitted(create_solar())
     assert execute("SELECT * FROM solar_report_details") == []
@@ -284,3 +335,55 @@ def test_solar_delete_leaves_row_reports_alone():
     row_id, _ = create_row()
     solar_queries.delete_report(row_id)
     assert row_queries.get_report_by_id(row_id) is not None
+
+
+def notifications():
+    return [
+        (n["inspection_type"], n["report_name"], n["status"], n["message"], n["is_read"])
+        for n in notification_queries.get_recent(10)
+    ]
+
+
+def test_finished_reports_are_notified_once():
+    row_id, _ = create_row("r")
+    row_queries.update_status(row_id, "Processing", "run-1")
+    row_queries.update_status(row_id, "Failed", "run-1", "Check the .srt file.")
+    # Finished reports are not updated again
+    row_queries.update_status(row_id, "Completed", "run-1")
+
+    solar_id = create_solar("s")
+    solar_queries.claim_for_processing(solar_id, "run-1", WHEN)
+    solar_queries.update_status(solar_id, "run-1", "Processing")
+    solar_queries.update_status(solar_id, "run-1", "Completed", None, "/r.html")
+    solar_queries.update_status(solar_id, "run-1", "Failed", "too late")
+
+    assert row_queries.get_report_by_id(row_id)["status"] == "Failed"
+    assert notifications() == [
+        ("solar", "s", "Completed", None, False),
+        ("row", "r", "Failed", "Check the .srt file.", False),
+    ]
+    assert notification_queries.count_unread() == 2
+
+
+def test_mark_read_up_to_an_id():
+    first = create_solar("a")
+    second = create_solar("b")
+    for report_id in (first, second):
+        solar_queries.claim_for_processing(report_id, "run-1", WHEN)
+        solar_queries.update_status(report_id, "run-1", "Failed", "broken")
+
+    older = notification_queries.get_recent(10)[1]["id"]
+    notification_queries.mark_read(older)
+
+    assert [n[4] for n in notifications()] == [False, True]
+    assert notification_queries.count_unread() == 1
+
+
+def test_notifications_go_with_the_report():
+    report_id = create_solar()
+    solar_queries.claim_for_processing(report_id, "run-1", WHEN)
+    solar_queries.update_status(report_id, "run-1", "Failed", "broken")
+
+    solar_queries.delete_report(report_id)
+
+    assert count("notifications") == 0

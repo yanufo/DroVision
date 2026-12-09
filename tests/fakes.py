@@ -37,6 +37,16 @@ class FakeSolarQueries:
         return [{"id": i, "status": self.rows[i]["status"]}
                 for i in report_ids if i in self.rows]
 
+    def update_details(self, report_id, **values):
+        if any(r["report_name"] == values["report_name"]
+               for i, r in self.rows.items() if i != report_id):
+            return None
+        row = self.rows[report_id]
+        if row["status"] != "Failed":
+            return False
+        row.update(values)
+        return True
+
     def claim_for_processing(self, report_id, run_id, triggered_at):
         row = self.rows[report_id]
         if row["status"] not in ("Uploading", "Failed"):

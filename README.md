@@ -21,6 +21,8 @@ Two inspection types are supported: **Right-of-Way** and **Solar Panel**.
 │   ├── solar_service.py   # Solar operations
 │   ├── status_sync.py     # Follows Solar runs in Airflow
 │   ├── row_status_sync.py # Follows Right-of-Way runs in Airflow
+│   ├── failure_messages.py # Explains failed runs to users
+│   ├── notification_service.py # Notifications under the bell
 │   ├── storage.py         # Reads and writes inspection files
 │   ├── airflow.py         # Airflow API client
 │   ├── config.py          # Settings

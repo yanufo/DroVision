@@ -21,6 +21,10 @@ from urllib.parse import urlsplit
 FIRST_DAG = "SolarPreprocessingPipeline"
 SECOND_DAG = "MockSolarProcessing"
 
+# The task each DAG reports as failed. Add a message for one of them under
+# failure_messages in config/config.yml to see it; the other shows the default.
+FAILING_TASKS = {FIRST_DAG: "read_images", SECOND_DAG: "generate_report"}
+
 runs = {}  # dag_run_id -> {"name", "created", "fails"}
 
 
@@ -61,6 +65,22 @@ def second_run(run_id):
         write_report(run["name"])
 
     return second
+
+
+def task_instances(dag_id, run_id, second):
+    """One task per DAG, failed if the run failed: FAILING_TASKS names it."""
+    run = (
+        first_run(run_id) if dag_id == FIRST_DAG and run_id in runs
+        else next((r for r in second if r["dag_run_id"] == run_id), None)
+    )
+    if run is None:
+        return {"task_instances": [], "total_entries": 0}
+    task = {
+        "task_id": FAILING_TASKS[dag_id],
+        "state": run["state"],
+        "end_date": run["end_date"],
+    }
+    return {"task_instances": [task], "total_entries": 1}
 
 
 def write_report(name):
@@ -120,6 +140,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"dag_runs": second, "total_entries": len(second)})
             case [dag, "dagRuns", run_id] if dag == FIRST_DAG and run_id in runs:
                 self.reply(200, first_run(run_id))
+            case [dag, "dagRuns", run_id, "taskInstances"]:
+                self.reply(200, task_instances(dag, run_id, second))
             case _:
                 self.reply(404, {"title": "Not found"})
 

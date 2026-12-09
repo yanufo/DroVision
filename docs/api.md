@@ -34,7 +34,7 @@ Every error has the same form. `code` is stable; `detail` can be shown to users.
 | `Queued` | Waiting for the pipeline |
 | `Processing` | Being processed |
 | `Completed` | The report can be opened |
-| `Failed` | See `error_message`. Solar reports can be submitted again |
+| `Failed` | `error_message` says what probably went wrong and what to do, and can be shown to users. Solar reports can be submitted again |
 
 ## Drone models
 
@@ -80,6 +80,16 @@ curl -X POST localhost:8000/api/v1/solar/reports/1/submit -H 'Content-Type: appl
 `202` with the report. `400` if the counts differ from what arrived. Nothing is processed before this request.
 
 After `502` the images are kept and the status is `Failed`. To retry any `Failed` report, submit again; the body may then be `{}`.
+
+### Correct a failed report before retrying
+
+While the status is `Failed`, the information and images can be changed, then submitted again with `expected_files`:
+
+| Request | Result |
+|---|---|
+| `GET /solar/reports/{id}/files` | `{"mapping": {"file_count": 2, "total_size": 10485760}, ...}`: the images uploaded so far |
+| `PATCH /solar/reports/{id}` | Body as for creating. `200` with the report. A new `report_name` renames the report's folder; `409` if taken, or if the report is not `Failed` |
+| `DELETE /solar/reports/{id}/datasets/{dataset}/files` | `204`. Deletes the dataset's images, to upload others (step 2) in their place. Also before submitting; `409` once submitted |
 
 ### Read
 
@@ -152,6 +162,35 @@ curl -F report_name=line_north -F drone_model=DrN-25 \
 ```
 
 `sort`: `created` (default), `report_name`, `filename`, `drone_model`, `uav_id`, `inspection_datetime`, `safe_clearance_distance`, `status`.
+
+## Notifications
+
+A notification is added when a report becomes `Completed` or `Failed`. There are no user accounts, so read or unread is the same for everyone. Deleting a report deletes its notifications.
+
+| Request | Result |
+|---|---|
+| `GET /notifications?limit=20` | The latest notifications, newest first, and the total number of unread ones. `limit` is 1 to 100 |
+| `POST /notifications/read` | `204`. Body: `{"up_to_id": 42}`. Marks notifications up to that ID as read; newer ones, which the user has not seen yet, stay unread |
+
+```json
+{
+  "unread": 1,
+  "items": [
+    {
+      "id": 42,
+      "report_id": 1,
+      "inspection_type": "solar",
+      "report_name": "20261126_meiji",
+      "status": "Failed",
+      "message": "Some images could not be read. Check that the thermal IR images are radiometric JPEGs from the drone, then try again.",
+      "created_at": "2026-11-26T08:05:00",
+      "is_read": false
+    }
+  ]
+}
+```
+
+`message` is the report's `error_message`, and `null` for `Completed`. `created_at` is UTC.
 
 ## Health
 

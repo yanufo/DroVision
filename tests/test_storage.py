@@ -100,3 +100,11 @@ def test_storage_endpoint_rejects_negative_size():
     )
 
     assert response.status_code == 422
+
+
+def test_upload_limits_endpoint(monkeypatch):
+    monkeypatch.setattr(config, "SOLAR_MAX_FOLDER_BYTES", 3 * GB)
+
+    response = client.get("/api/v1/upload-limits")
+
+    assert response.json() == {"solar_max_folder_size": 3 * GB}

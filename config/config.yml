@@ -21,6 +21,10 @@ storage:
   solar_thermal_factor: 3    # IR/EO copies, temperature arrays, two colourised sets
   row_factor: 3              # video copy, debug videos and outputs
   margin_gb: 5               # always keep this much free
+  # Most a Solar folder (mapping, thermal EO or thermal IR) may hold in total.
+  # One file is also limited by maxUploadSize in .streamlit/config.toml
+  # (2000 MB); a higher folder limit needs no change there.
+  solar_max_folder_gb: 2
   # WSL2 only: the Windows drive holding WSL's virtual disk, mounted read-only
   # into the API container (e.g. /mnt/c:/host/c:ro). Inside WSL, free space
   # shows the virtual disk's size limit, not what Windows actually has free.

@@ -152,7 +152,7 @@ def upload_files(
     dataset: Dataset,
     files: Annotated[
         list[UploadFile],
-        File(description="JPG, PNG or TIFF images, at most 1000 per request"),
+        File(description="JPEG images, or .bin and .xml files for DrN-25 thermal IR; at most 1000 per request"),
     ],
 ):
     """Step 2 of 3: send the images, in as many requests as you like.
@@ -164,6 +164,10 @@ def upload_files(
     - `mapping`: EO images of the mapping mission
     - `thermal_eo`: EO images of the thermal mission
     - `thermal_ir`: IR images of the thermal mission
+
+    All datasets take `.jpg`/`.jpeg` files, except `thermal_ir` of a DrN-25
+    report: `.bin` files, each with an `.xml` file of the same name.
+    A dataset may hold at most `storage.solar_max_folder_gb` (2 GB) in total.
     """
     count = solar_service.add_files(
         report_id,

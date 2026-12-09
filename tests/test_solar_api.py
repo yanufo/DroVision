@@ -62,7 +62,7 @@ def create_and_upload():
     assert upload("mapping", "DJI_1.JPG").json() == {"file_count": 1}
     assert upload("mapping", "DJI_2.JPG").json() == {"file_count": 2}
     upload("thermal_eo", "DJI_1_V.JPG")
-    upload("thermal_ir", "DJI_1_T.tiff")
+    upload("thermal_ir", "DJI_1_T.JPG")
 
 
 def test_complete_submission(http):
@@ -80,7 +80,7 @@ def test_complete_submission(http):
         "mapping/DJI_1.JPG",
         "mapping/DJI_2.JPG",
         "thermal/EO/DJI_1_V.JPG",
-        "thermal/IR/DJI_1_T.tiff",
+        "thermal/IR/DJI_1_T.JPG",
     }
     assert json.loads((root / "report_metadata.json").read_text()) == {
         "drone_model": "DJI M4TD",
@@ -170,10 +170,90 @@ def test_folders_take_permissions_of_base_folder():
 # python-multipart may shorten names with slashes, so test the rule itself too.
 @pytest.mark.parametrize("name", [
     "../a.jpg", "..\\a.jpg", "/a.jpg", ".a.jpg", "a.exe", "a", "", "a\0.jpg",
+    "a.png", "a.tiff", "a.bin",
 ])
 def test_invalid_filename(name):
     with pytest.raises(solar_service.ValidationError):
-        solar_service.check_filename(name)
+        solar_service.check_filename(name, solar_service.JPEG_EXTENSIONS)
+
+
+@pytest.mark.parametrize("dataset, name, drone_model, status", [
+    ("mapping", "a.JPEG", "DJI M4T", 200),
+    ("thermal_ir", "a.jpg", "DJI M4TD", 200),
+    ("thermal_ir", "a.bin", "DJI M4TD", 400),
+    ("thermal_ir", "a.png", "DJI M4TD", 400),
+    ("thermal_ir", "a.bin", "DrN-25", 200),
+    ("thermal_ir", "a.XML", "DrN-25", 200),
+    ("thermal_ir", "a.jpg", "DrN-25", 400),
+    ("mapping", "a.bin", "DrN-25", 400),
+    ("thermal_eo", "a.xml", "DrN-25", 400),
+])
+def test_file_types_per_dataset_and_drone(dataset, name, drone_model, status):
+    create(drone_model=drone_model)
+    assert upload(dataset, name).status_code == status
+
+
+@pytest.fixture
+def small_limit(monkeypatch):
+    """A folder may hold 10 bytes."""
+    monkeypatch.setattr(config, "SOLAR_MAX_FOLDER_BYTES", 10)
+
+
+def test_folder_over_the_limit_is_refused(small_limit):
+    create()
+
+    response = upload("mapping", "a.jpg", "b.jpg", content=b"123456")
+
+    assert response.status_code == 400
+    assert "at most" in response.json()["detail"]
+    assert not list((config.SOLAR_DIR / NAME / "mapping").iterdir())
+
+
+def test_folder_limit_counts_earlier_uploads(small_limit):
+    create()
+
+    assert upload("mapping", "a.jpg", content=b"123456").status_code == 200
+    assert upload("mapping", "b.jpg", content=b"123456").status_code == 400
+
+
+def test_folder_limit_does_not_count_replaced_files(small_limit):
+    create()
+    upload("mapping", "a.jpg", content=b"123456")
+
+    assert upload("mapping", "a.jpg", content=b"1234567890").status_code == 200
+
+
+def test_folder_limit_is_per_dataset(small_limit):
+    create()
+    upload("mapping", "a.jpg", content=b"1234567890")
+
+    assert upload("thermal_eo", "b.jpg", content=b"1234567890").status_code == 200
+
+
+def upload_drn25(*ir_names):
+    assert create(drone_model="DrN-25").status_code == 201
+    upload("mapping", "a.jpg")
+    upload("thermal_eo", "b.jpg")
+    upload("thermal_ir", *ir_names)
+
+
+def test_drn25_paired_ir_files_are_processed(http):
+    upload_drn25("IR_1.bin", "IR_1.xml")
+    response = submit({"mapping": 1, "thermal_eo": 1, "thermal_ir": 2})
+    assert response.status_code == 202
+    http.assert_called_once()
+
+
+@pytest.mark.parametrize("names, missing", [
+    (("IR_1.bin", "IR_1.xml", "IR_2.bin"), "IR_2.bin"),
+    (("IR_1.bin", "IR_1.xml", "IR_3.xml"), "IR_3.xml"),
+])
+def test_drn25_unpaired_ir_file_is_refused(http, names, missing):
+    upload_drn25(*names)
+    response = submit({"mapping": 1, "thermal_eo": 1, "thermal_ir": 3})
+    assert response.status_code == 400
+    assert missing in response.json()["detail"]
+    http.assert_not_called()
 
 
 def test_one_bad_file_rejects_the_request():
@@ -469,6 +549,17 @@ def test_changed_report_is_retried_with_its_new_information(http, db):
     metadata = json.loads((config.SOLAR_DIR / "renamed/report_metadata.json").read_text())
     assert metadata["report_name"] == "renamed"
     assert http.call_args.kwargs["json"]["conf"] == {"report_name": "renamed"}
+
+
+def test_retry_with_other_drone_needs_matching_ir_files(http, db):
+    create_failed(db)
+    client.patch(f"{URL}/1", json={**REPORT, "drone_model": "DrN-25"})
+
+    response = client.post(f"{URL}/1/submit", json={})
+
+    assert response.status_code == 400
+    assert "Please replace them" in response.json()["detail"]
+    assert db.rows[1]["status"] == "Failed"
 
 
 def test_rename_to_taken_name_is_refused(db):

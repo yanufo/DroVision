@@ -239,6 +239,14 @@ def _solar_images(report_name, dataset):
     ]
 
 
+def solar_file_sizes(report_name, dataset):
+    """Return {name: size in bytes} of the complete files of a dataset."""
+    return {
+        path.name: path.stat().st_size
+        for path in _solar_images(report_name, dataset)
+    }
+
+
 def count_solar_files(report_name):
     """Return {dataset: number of complete images}."""
     return {

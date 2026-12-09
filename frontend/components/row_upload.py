@@ -10,6 +10,41 @@ from frontend.paths import IMAGES_DIR
 
 REPORT_NAME_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}"
 
+# Streamlit has no option for the texts of a file picker, so CSS replaces
+# "Upload" on the button and hides Streamlit's limit line: the caption under
+# each picker says it all.
+# The selectors follow Streamlit 1.61's DOM; if an upgrade changes it,
+# Streamlit's own wording comes back and nothing breaks.
+UPLOADER_CSS = """
+<style>
+.st-key-row_files [data-testid="stFileUploaderDropzoneInstructions"],
+.st-key-row_files [data-testid="stFileUploaderDropzone"] button [data-testid="stMarkdownContainer"] p {
+    display: none;
+}
+.st-key-row_files [data-testid="stFileUploaderDropzone"] button [data-testid="stMarkdownContainer"]::after {
+    content: "Upload file";
+}
+</style>
+"""
+
+
+def max_file_size_text():
+    """Streamlit's per-file upload limit, e.g. "2 GB" for 2000 MB."""
+    megabytes = st.get_option("server.maxUploadSize")
+    if megabytes < 1000:
+        return f"{megabytes} MB"
+    return f"{round(megabytes / 1024, 1):g} GB"
+
+
+def file_picker(label, file_type, key):
+    """A single-file picker with a hint that files can be dragged onto it."""
+    upload = st.file_uploader(label, type=[file_type], key=key)
+    st.caption(
+        "Drag and drop a file, or click Upload file. "
+        f"Max {max_file_size_text()} · {file_type.upper()}"
+    )
+    return upload
+
 
 def find_problem(
     report_name,
@@ -71,21 +106,16 @@ def new_row_report_dialog():
 
     st.write("### Inspection Files")
 
-    col1, col2 = st.columns(2)
+    st.markdown(UPLOADER_CSS, unsafe_allow_html=True)
 
-    with col1:
-        uploaded_video = st.file_uploader(
-            "Choose a MP4 file",
-            type=["mp4"],
-            key=f"video_{fk}",
-        )
+    with st.container(key="row_files"):
+        col1, col2 = st.columns(2)
 
-    with col2:
-        uploaded_srt = st.file_uploader(
-            "Choose a SRT file",
-            type=["srt"],
-            key=f"srt_{fk}",
-        )
+        with col1:
+            uploaded_video = file_picker("Choose a MP4 file", "mp4", f"video_{fk}")
+
+        with col2:
+            uploaded_srt = file_picker("Choose a SRT file", "srt", f"srt_{fk}")
 
     sizes = {
         "video": uploaded_video.size if uploaded_video else 0,

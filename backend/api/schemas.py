@@ -128,6 +128,12 @@ def errors(*status_codes):
     return {code: {"model": ErrorResponse} for code in status_codes}
 
 
+class UploadLimits(BaseModel):
+    solar_max_folder_size: int = Field(
+        description="Bytes a Solar dataset may hold in total.",
+    )
+
+
 class StorageEstimate(BaseModel):
     free: int = Field(description="Free bytes where the report's files are saved.")
     required: int = Field(

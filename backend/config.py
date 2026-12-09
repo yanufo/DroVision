@@ -54,6 +54,9 @@ SOLAR_THERMAL_FACTOR = float(_storage.get("solar_thermal_factor", 3))
 ROW_FACTOR = float(_storage.get("row_factor", 3))
 STORAGE_MARGIN_BYTES = int(float(_storage.get("margin_gb", 5)) * 1024**3)
 
+# Most a Solar dataset may hold in total, in bytes.
+SOLAR_MAX_FOLDER_BYTES = int(float(_storage.get("solar_max_folder_gb", 2)) * 1024**3)
+
 # An upload is refused if less than this would be left after saving it.
 STORAGE_FLOOR_BYTES = 1024**3
 

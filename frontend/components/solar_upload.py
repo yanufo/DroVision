@@ -8,12 +8,18 @@ from frontend import api_client
 from frontend.api_client import ApiError
 from frontend.components.drone_select import drone_model_select
 from frontend.components.storage_check import (
+    GB,
     check_storage_again,
     format_size,
     storage_notice,
 )
 
-IMAGE_TYPES = ["jpg", "jpeg", "png", "tif", "tiff"]
+JPEG_TYPES = ["jpg", "jpeg"]
+
+# DrN-25 thermal IR images are raw .bin files, each with an .xml file of the
+# same name.
+RAW_IR_TYPES = ["bin", "xml"]
+RAW_IR_DRONES = {"DrN-25"}
 
 DATASETS = {
     "mapping": "Mapping mission: EO images",
@@ -26,14 +32,76 @@ BATCH_SIZE = 5
 
 
 # The uploader lists every file of a folder as a chip. Inside the image
-# section, show one summary line per folder instead.
-HIDE_FILE_CHIPS = """
+# section, show one summary line per folder instead. Also hide Streamlit's
+# "2GB per file" line: the limit that matters here is per folder.
+#
+# Streamlit has no option for the texts of a folder picker, so CSS also
+# replaces "Upload directories" on the button and "Drag and drop directories
+# here" shown while dragging. The selectors follow Streamlit 1.61's DOM; if an
+# upgrade changes it, Streamlit's own wording comes back and nothing breaks.
+UPLOADER_CSS = """
 <style>
-.st-key-solar_folders [data-testid="stFileChips"] {
+.st-key-solar_folders [data-testid="stFileChips"],
+.st-key-solar_folders [data-testid="stFileUploaderDropzoneInstructions"],
+.st-key-solar_folders [data-testid="stFileUploaderDropzone"] button [data-testid="stMarkdownContainer"] p {
     display: none;
+}
+.st-key-solar_folders [data-testid="stFileUploaderDropzone"] button [data-testid="stMarkdownContainer"]::after {
+    content: "Upload folder";
+}
+.st-key-solar_folders [data-testid="stFileUploaderDropzoneInput"] + div > span {
+    font-size: 0;
+}
+.st-key-solar_folders [data-testid="stFileUploaderDropzoneInput"] + div > span::after {
+    content: "Drag and drop a folder here";
+    font-size: 0.875rem;
 }
 </style>
 """
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _upload_limits():
+    """Raises ApiError. Errors are not cached."""
+    return api_client.get_upload_limits()
+
+
+def limit_text(limit):
+    """E.g. "2 GB"."""
+    return f"{limit / GB:g} GB"
+
+
+def max_folder_size():
+    """Bytes a folder may hold in total. 2 GB if the server cannot say."""
+    try:
+        return _upload_limits()["solar_max_folder_size"]
+    except ApiError:
+        return 2 * GB
+
+
+def file_types(dataset, drone_model):
+    """The file extensions a dataset accepts for the drone model."""
+    if dataset == "thermal_ir" and drone_model in RAW_IR_DRONES:
+        return RAW_IR_TYPES
+    return JPEG_TYPES
+
+
+def unpaired_file(names):
+    """The first .bin without its .xml, or .xml without its .bin, or None."""
+    stems = {"bin": set(), "xml": set()}
+
+    for name in names:
+        path = PurePosixPath(name)
+        suffix = path.suffix.lower().lstrip(".")
+        if suffix in stems:
+            stems[suffix].add(path.stem)
+
+    for suffix, other in (("bin", "xml"), ("xml", "bin")):
+        missing = sorted(stems[suffix] - stems[other])
+        if missing:
+            return f"{missing[0]}.{suffix} has no {missing[0]}.{other}"
+
+    return None
 
 
 def plain_name(upload):
@@ -50,25 +118,40 @@ def folder_names(uploads):
     return sorted(name for name in names if name)
 
 
-def folder_uploader(dataset, label, fk):
-    """A folder picker that shows a one-line summary instead of every file."""
+def folder_uploader(dataset, label, fk, types, limit):
+    """A folder picker that shows a one-line summary instead of every file.
+
+    The accepted types are part of the key, so that changing them (another
+    drone model) empties the picker.
+    """
 
     clears = st.session_state.setdefault("solar_folder_clears", {})
     clear_id = f"{dataset}_{fk}"
-    key = f"solar_{dataset}_{fk}_{clears.get(clear_id, 0)}"
+    key = f"solar_{dataset}_{'_'.join(types)}_{fk}_{clears.get(clear_id, 0)}"
 
     uploads = st.file_uploader(
         label,
-        type=IMAGE_TYPES,
+        type=types,
         accept_multiple_files="directory",
         key=key,
     )
 
+    st.caption(
+        "Drag and drop a folder, or click Upload folder. "
+        f"Max {limit_text(limit)} per folder · "
+        f"{', '.join(t.upper() for t in types)}"
+    )
+
     if uploads:
         folders = ", ".join(folder_names(uploads)) or "selected folder"
-        size = format_size(sum(upload.size for upload in uploads))
+        total = sum(upload.size for upload in uploads)
         summary, clear = st.columns([5, 1], vertical_alignment="center")
-        summary.text(f"📁 {folders} · {len(uploads)} images · {size}")
+        kind = "images" if types == JPEG_TYPES else "files"
+        line = f"📁 {folders} · {len(uploads)} {kind} · {format_size(total)}"
+        if total > limit:
+            summary.error(f"{line} · over the {limit_text(limit)} limit")
+        else:
+            summary.text(line)
         # A new key empties the uploader. A callback, because st.rerun()
         # would close the dialog.
         clear.button(
@@ -82,10 +165,11 @@ def folder_uploader(dataset, label, fk):
     return uploads
 
 
-def find_problem(parameters, datasets):
+def find_problem(parameters, datasets, limit):
     """Return a message if the form is incomplete, else None.
 
-    datasets holds the datasets that need new images.
+    datasets holds the datasets that need new images; limit is the most
+    bytes one may hold.
     """
 
     for dataset, uploads in datasets.items():
@@ -101,6 +185,18 @@ def find_problem(parameters, datasets):
                 f"'{DATASETS[dataset]}' contains several files called "
                 f"{repeated[0]}. File names must be unique."
             )
+
+        total = sum(upload.size for upload in uploads)
+        if total > limit:
+            return (
+                f"'{DATASETS[dataset]}' is {format_size(total)}. A folder may "
+                f"be at most {limit_text(limit)}."
+            )
+
+        if file_types(dataset, parameters["drone_model"]) == RAW_IR_TYPES:
+            problem = unpaired_file(plain_name(upload) for upload in uploads)
+            if problem:
+                return f"'{DATASETS[dataset]}': {problem}."
 
     if not all(parameters.values()):
         return "Please fill in all inspection information."
@@ -243,7 +339,17 @@ def solar_form(report=None):
 
     st.write("### Inspection Images")
 
-    st.markdown(HIDE_FILE_CHIPS, unsafe_allow_html=True)
+    st.markdown(UPLOADER_CSS, unsafe_allow_html=True)
+    limit = max_folder_size()
+
+    initial = report or {}
+
+    # Before the folders: the drone decides the thermal IR file types.
+    drone_model = drone_model_select(
+        "solar",
+        key=f"solar_drone_{fk}",
+        default=initial.get("drone_model"),
+    )
 
     # The datasets that need new images, {dataset: uploads or None}
     datasets = {}
@@ -251,8 +357,10 @@ def solar_form(report=None):
     with st.container(key="solar_folders"):
         for dataset, label in DATASETS.items():
 
+            types = file_types(dataset, drone_model)
+
             if not retry:
-                datasets[dataset] = folder_uploader(dataset, label, fk)
+                datasets[dataset] = folder_uploader(dataset, label, fk, types, limit)
                 continue
 
             summary = uploaded[dataset]
@@ -261,7 +369,7 @@ def solar_form(report=None):
                 uploaded_dataset(dataset, label, summary, replaced, fk)
                 continue
 
-            datasets[dataset] = folder_uploader(dataset, label, fk)
+            datasets[dataset] = folder_uploader(dataset, label, fk, types, limit)
 
             if summary["file_count"]:
                 st.button(
@@ -280,8 +388,6 @@ def solar_form(report=None):
 
     st.write("### Inspection Information")
 
-    initial = report or {}
-
     col1, col2 = st.columns(2)
 
     with col1:
@@ -290,11 +396,6 @@ def solar_form(report=None):
             value=initial.get("report_name", ""),
             key=f"solar_name_{fk}",
             help="Letters, digits, '_' and '-' only",
-        )
-        drone_model = drone_model_select(
-            "solar",
-            key=f"solar_drone_{fk}",
-            default=initial.get("drone_model"),
         )
         uav_id = st.text_input(
             "UAV ID",
@@ -357,7 +458,7 @@ def solar_form(report=None):
         "inspection_datetime": inspection_dt and inspection_dt.isoformat(),
     }
 
-    problem = find_problem(parameters, datasets)
+    problem = find_problem(parameters, datasets, limit)
 
     if problem:
         st.error(problem)

@@ -23,7 +23,42 @@ from database import solar_queries as queries
 
 INSPECTION_TYPE = "solar"
 
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
+JPEG_EXTENSIONS = {".jpg", ".jpeg"}
+
+# DrN-25 thermal IR images come as raw .bin files, each with an .xml file of
+# the same name.
+RAW_IR_EXTENSIONS = {".bin", ".xml"}
+RAW_IR_DRONES = {"DrN-25"}
+
+DATASET_LABELS = {
+    "mapping": "Mapping mission: EO images",
+    "thermal_eo": "Thermal mission: EO images",
+    "thermal_ir": "Thermal mission: IR images",
+}
+
+
+def allowed_extensions(dataset, drone_model):
+    """The file extensions a dataset accepts for the drone model."""
+    if dataset == "thermal_ir" and drone_model in RAW_IR_DRONES:
+        return RAW_IR_EXTENSIONS
+    return JPEG_EXTENSIONS
+
+
+def unpaired_file(filenames):
+    """The first .bin without its .xml, or .xml without its .bin, or None."""
+    stems = {".bin": set(), ".xml": set()}
+
+    for filename in filenames:
+        path = Path(filename)
+        if path.suffix.lower() in stems:
+            stems[path.suffix.lower()].add(path.stem)
+
+    for suffix, other in ((".bin", ".xml"), (".xml", ".bin")):
+        missing = sorted(stems[suffix] - stems[other])
+        if missing:
+            return f"{missing[0]}{suffix} has no {missing[0]}{other}"
+
+    return None
 
 
 # ==================================================
@@ -102,19 +137,19 @@ def create_report(
     return report_id
 
 
-def check_filename(filename):
+def check_filename(filename, extensions):
     valid = (
         filename
         and len(filename.encode()) <= 200
         and not filename.startswith(".")
         and not re.search(r'[/\\\x00-\x1f]', filename)
-        and Path(filename).suffix.lower() in IMAGE_EXTENSIONS
+        and Path(filename).suffix.lower() in extensions
     )
 
     if not valid:
         raise ValidationError(
-            f"'{filename}' is not an accepted image. Use a plain file name ending "
-            f"in {', '.join(sorted(IMAGE_EXTENSIONS))}."
+            f"'{filename}' is not an accepted file. Use a plain file name ending "
+            f"in {', '.join(sorted(extensions))}."
         )
 
 
@@ -125,19 +160,41 @@ def add_files(report_id, dataset, files):
     """
 
     report = _editable_files(report_id)
+    extensions = allowed_extensions(dataset, report["drone_model"])
 
     for filename, _ in files:
-        check_filename(filename)
+        check_filename(filename, extensions)
+
+    incoming = {filename: storage.file_size(source) for filename, source in files}
+    check_folder_size(report, dataset, incoming)
 
     storage.ensure_room(
         storage.solar_report_dir(report["report_name"]),
-        sum(storage.file_size(source) for _, source in files),
+        sum(incoming.values()),
     )
 
     for filename, source in files:
         storage.save_solar_file(report["report_name"], dataset, filename, source)
 
     return storage.count_solar_files(report["report_name"])[dataset]
+
+
+def check_folder_size(report, dataset, incoming):
+    """Refuse files that would take the dataset over its size limit.
+
+    incoming is {filename: size}. Files with the same names are replaced, so
+    their current size does not count.
+    """
+
+    sizes = storage.solar_file_sizes(report["report_name"], dataset)
+    sizes.update(incoming)
+    limit = config.SOLAR_MAX_FOLDER_BYTES
+
+    if sum(sizes.values()) > limit:
+        raise ValidationError(
+            f"'{DATASET_LABELS[dataset]}' may be at most "
+            f"{limit / 1024**3:g} GB in total."
+        )
 
 
 def _editable_files(report_id):
@@ -314,6 +371,8 @@ def check_files(report, expected_files):
         if count == 0:
             raise ValidationError(f"The dataset '{dataset}' has no images.")
 
+    check_file_types(report)
+
     if expected_files is None:
         # A retry without changes: the files were checked the first time.
         if report["status"] == "Uploading":
@@ -324,6 +383,27 @@ def check_files(report, expected_files):
             for dataset, count in counts.items()
         )
         raise ValidationError(f"The upload is incomplete ({details}).")
+
+
+def check_file_types(report):
+    """Check the files on disk, as a retry may have changed the drone model."""
+
+    drone_model = report["drone_model"]
+
+    for dataset, label in DATASET_LABELS.items():
+        extensions = allowed_extensions(dataset, drone_model)
+        names = storage.solar_file_sizes(report["report_name"], dataset)
+
+        if any(Path(name).suffix.lower() not in extensions for name in names):
+            raise ValidationError(
+                f"'{label}' must be {', '.join(sorted(extensions))} files for "
+                f"{drone_model}. Please replace them."
+            )
+
+        if extensions == RAW_IR_EXTENSIONS:
+            problem = unpaired_file(names)
+            if problem:
+                raise ValidationError(f"'{label}': {problem}.")
 
 
 def submit_report(report_id, expected_files=None):

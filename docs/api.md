@@ -67,7 +67,8 @@ curl -F files=@DJI_0001.JPG -F files=@DJI_0002.JPG \
 
 `200 {"file_count": 2}`, the number of images now in the dataset.
 
-- JPG, PNG or TIFF; at most 1000 files per request. Small batches are easier to retry.
+- JPEG (`.jpg`, `.jpeg`). For a DrN-25 report, `thermal_ir` takes `.bin` files instead, each with an `.xml` file of the same name; unpaired files are refused at submit. At most 1000 files per request.
+- A dataset may hold at most 2 GB in total (`storage.solar_max_folder_gb` in `config.yml`; `GET /upload-limits` returns it in bytes as `{"solar_max_folder_size": 2147483648}`). A request that would go over it is refused with `400` and nothing of it is saved. Small batches are easier to retry.
 - Names are kept and must be unique within a dataset. Sending a name again replaces the file, so a failed request can be repeated.
 
 ### 3. Submit: `POST /solar/reports/{id}/submit`

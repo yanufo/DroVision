@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 
 from backend import config, storage
-from backend.api.schemas import InspectionType, StorageEstimate
+from backend.api.schemas import InspectionType, StorageEstimate, UploadLimits
 from database import reference_queries
 
 router = APIRouter(tags=["Reference"])
@@ -17,6 +17,12 @@ Size = Annotated[int, Query(ge=0, description="Bytes")]
 def list_drone_models(inspection_type: Annotated[InspectionType, Query()]):
     """The drone models that may be chosen for an inspection type."""
     return reference_queries.get_drone_models(inspection_type)
+
+
+@router.get("/upload-limits", response_model=UploadLimits)
+def upload_limits():
+    """Size limits of uploads, set in config.yml."""
+    return {"solar_max_folder_size": config.SOLAR_MAX_FOLDER_BYTES}
 
 
 @router.get("/storage", response_model=StorageEstimate)

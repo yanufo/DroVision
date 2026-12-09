@@ -70,6 +70,11 @@ def get_drone_models(inspection_type):
     ).json()
 
 
+def get_upload_limits():
+    """Return {"solar_max_folder_size": bytes}."""
+    return _request("GET", "/upload-limits").json()
+
+
 def get_storage_estimate(inspection_type, **sizes):
     """Return {free, required, sufficient} in bytes for a new report.
 

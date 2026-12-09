@@ -127,6 +127,11 @@ def add_files(report_id, dataset, files):
     for filename, _ in files:
         check_filename(filename)
 
+    storage.ensure_room(
+        storage.solar_report_dir(report["report_name"]),
+        sum(storage.file_size(source) for _, source in files),
+    )
+
     for filename, source in files:
         storage.save_solar_file(report["report_name"], dataset, filename, source)
 

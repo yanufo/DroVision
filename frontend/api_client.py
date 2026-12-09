@@ -70,6 +70,18 @@ def get_drone_models(inspection_type):
     ).json()
 
 
+def get_storage_estimate(inspection_type, **sizes):
+    """Return {free, required, sufficient} in bytes for a new report.
+
+    sizes: mapping, thermal_eo, thermal_ir for "solar"; video, srt for "row".
+    """
+    return _request(
+        "GET",
+        "/storage",
+        params={"inspection_type": inspection_type, **sizes},
+    ).json()
+
+
 # ==================================================
 # RIGHT-OF-WAY
 # ==================================================

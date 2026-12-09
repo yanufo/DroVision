@@ -412,3 +412,14 @@ def test_statuses():
 ])
 def test_not_found(method, path):
     assert client.request(method, URL + path).status_code == 404
+
+
+def test_upload_refused_when_disk_is_full(monkeypatch):
+    assert create().status_code == 201
+    monkeypatch.setattr(config, "STORAGE_FLOOR_BYTES", 10**18)
+
+    response = upload("mapping", "DJI_1.JPG")
+
+    assert response.status_code == 507
+    assert response.json()["code"] == "insufficient_storage"
+    assert not list((config.SOLAR_DIR / NAME / "mapping").iterdir())

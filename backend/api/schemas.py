@@ -114,3 +114,11 @@ class SubmitRequest(BaseModel):
 def errors(*status_codes):
     """The responses argument of an endpoint, for the documentation."""
     return {code: {"model": ErrorResponse} for code in status_codes}
+
+
+class StorageEstimate(BaseModel):
+    free: int = Field(description="Free bytes where the report's files are saved.")
+    required: int = Field(
+        description="Bytes the report may need: uploads, processing files and a margin.",
+    )
+    sufficient: bool = Field(description="Whether free is at least required.")

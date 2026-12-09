@@ -38,3 +38,9 @@ class PipelineError(ReportError):
     """Airflow refused a request or could not be reached."""
 
     code = "pipeline_error"
+
+
+class InsufficientStorageError(ReportError):
+    """There is not enough free disk space to save the uploaded files."""
+
+    code = "insufficient_storage"

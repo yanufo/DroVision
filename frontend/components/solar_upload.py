@@ -6,6 +6,11 @@ import streamlit as st
 from frontend import api_client
 from frontend.api_client import ApiError
 from frontend.components.drone_select import drone_model_select
+from frontend.components.storage_check import (
+    check_storage_again,
+    format_size,
+    storage_notice,
+)
 
 IMAGE_TYPES = ["jpg", "jpeg", "png", "tif", "tiff"]
 
@@ -42,13 +47,6 @@ def folder_names(uploads):
         parts = PurePosixPath(upload.name.replace("\\", "/")).parts
         names.add(parts[0] if len(parts) > 1 else "")
     return sorted(name for name in names if name)
-
-
-def format_size(size):
-    for unit in ("B", "KB", "MB", "GB"):
-        if size < 1024 or unit == "GB":
-            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
-        size /= 1024
 
 
 def folder_uploader(dataset, label, fk):
@@ -161,6 +159,13 @@ def new_solar_report_dialog():
             for dataset, label in DATASETS.items()
         }
 
+    sizes = {
+        dataset: sum(upload.size for upload in uploads or [])
+        for dataset, uploads in datasets.items()
+    }
+    storage_key = f"solar_storage_{fk}"
+    enough_space = storage_notice("solar", sizes, key=storage_key)
+
     st.write("### Inspection Information")
 
     col1, col2 = st.columns(2)
@@ -208,6 +213,17 @@ def new_solar_report_dialog():
 
         if problem:
             st.error(problem)
+            return
+
+        if not enough_space:
+            st.error("Not enough free disk space. Tick 'Continue anyway' to proceed.")
+            return
+
+        if not st.session_state.get(storage_key) and not check_storage_again("solar", sizes):
+            st.error(
+                "Free disk space has run low. Click Start Processing again to "
+                "review the warning."
+            )
             return
 
         try:

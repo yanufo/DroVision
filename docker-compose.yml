@@ -43,6 +43,10 @@ services:
       - /home:/home
       - /data:/data
 
+      # WSL2 laptops only: the Windows drive, so that free disk space is
+      # measured there too. Set storage.host_drive in config.yml to match.
+      # - /mnt/c:/host/c:ro
+
       # Runtime configuration, editable on site without a rebuild
       - ./config/config.yml:/app/config/config.yml:ro
 

@@ -5,6 +5,7 @@ import streamlit as st
 from frontend import api_client
 from frontend.api_client import ApiError
 from frontend.components.drone_select import drone_model_select
+from frontend.components.storage_check import check_storage_again, storage_notice
 from frontend.paths import IMAGES_DIR
 
 REPORT_NAME_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}"
@@ -85,6 +86,13 @@ def new_row_report_dialog():
             type=["srt"],
             key=f"srt_{fk}",
         )
+
+    sizes = {
+        "video": uploaded_video.size if uploaded_video else 0,
+        "srt": uploaded_srt.size if uploaded_srt else 0,
+    }
+    storage_key = f"row_storage_{fk}"
+    enough_space = storage_notice("row", sizes, key=storage_key)
 
     # --------------------------------------------------
     # Inspection information
@@ -185,6 +193,17 @@ def new_row_report_dialog():
 
         if problem:
             st.error(problem)
+            return
+
+        if not enough_space:
+            st.error("Not enough free disk space. Tick 'Continue anyway' to proceed.")
+            return
+
+        if not st.session_state.get(storage_key) and not check_storage_again("row", sizes):
+            st.error(
+                "Free disk space has run low. Click Start Processing again to "
+                "review the warning."
+            )
             return
 
         try:

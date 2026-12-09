@@ -17,6 +17,7 @@ with open(CONFIG_DIR / "config.yml", "r") as f:
 # existing on-site files keep working.
 _directories = _settings["directories"]
 _solar_layout = _settings.get("solar_layout") or {}
+_storage = _settings.get("storage") or {}
 
 
 # Right-of-Way ------------------------------------------------------
@@ -42,6 +43,21 @@ SOLAR_DATASETS = {
 
 SOLAR_OUTPUTS = _solar_layout.get("outputs", "Output")
 SOLAR_REPORT_PATTERN = _solar_layout.get("report_pattern", "Report.html")
+
+
+# Free disk space ---------------------------------------------------
+
+# Space a new report may need = upload size x factor + margin.
+SOLAR_MAPPING_FACTOR = float(_storage.get("solar_mapping_factor", 20))
+SOLAR_THERMAL_FACTOR = float(_storage.get("solar_thermal_factor", 3))
+ROW_FACTOR = float(_storage.get("row_factor", 3))
+STORAGE_MARGIN_BYTES = int(float(_storage.get("margin_gb", 5)) * 1024**3)
+
+# An upload is refused if less than this would be left after saving it.
+STORAGE_FLOOR_BYTES = 1024**3
+
+# WSL2: the Windows drive holding WSL's virtual disk, or None.
+HOST_DRIVE = Path(_storage["host_drive"]) if _storage.get("host_drive") else None
 
 
 # Airflow -----------------------------------------------------------

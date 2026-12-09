@@ -103,6 +103,11 @@ def create_report(
 
     validation.check_drone_model(INSPECTION_TYPE, drone_model)
 
+    storage.ensure_room(
+        config.INPUT_DIR,
+        storage.file_size(video) + storage.file_size(srt),
+    )
+
     filename = make_filename(uav_id, inspection_dt, safe_clearance)
 
     report_id, taken = queries.create_report(

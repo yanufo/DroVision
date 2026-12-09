@@ -8,6 +8,76 @@ import zipfile
 from pathlib import Path
 
 from backend import config
+from backend.errors import InsufficientStorageError
+
+
+# ==================================================
+# FREE DISK SPACE
+# ==================================================
+
+def _existing(path):
+    """path, or its nearest parent that exists."""
+
+    path = Path(path).absolute()
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def free_bytes(path):
+    """Free disk space where path is, or will be.
+
+    On WSL2, the Linux file system is a virtual disk that reports its size
+    limit, not what Windows has free; config.HOST_DRIVE then caps the result.
+    """
+
+    free = shutil.disk_usage(_existing(path)).free
+
+    if config.HOST_DRIVE is not None:
+        try:
+            free = min(free, shutil.disk_usage(config.HOST_DRIVE).free)
+        except OSError:
+            pass
+
+    return free
+
+
+def estimate_solar(mapping=0, thermal_eo=0, thermal_ir=0):
+    """Bytes a Solar report may need: uploads, processing files and a margin."""
+
+    return int(
+        mapping * config.SOLAR_MAPPING_FACTOR
+        + (thermal_eo + thermal_ir) * config.SOLAR_THERMAL_FACTOR
+        + config.STORAGE_MARGIN_BYTES
+    )
+
+
+def estimate_row(video=0, srt=0):
+    """Bytes a Right-of-Way report may need: uploads, processing files and a margin."""
+
+    return int((video + srt) * config.ROW_FACTOR + config.STORAGE_MARGIN_BYTES)
+
+
+def file_size(source):
+    """Size of a seekable binary file object. Leaves it at the start."""
+
+    source.seek(0, os.SEEK_END)
+    size = source.tell()
+    source.seek(0)
+    return size
+
+
+def ensure_room(path, incoming):
+    """Raise InsufficientStorageError if incoming bytes would nearly fill the disk."""
+
+    free = free_bytes(path)
+
+    if free < incoming + config.STORAGE_FLOOR_BYTES:
+        raise InsufficientStorageError(
+            f"Not enough free disk space to save the files: "
+            f"{free / 1024**3:.1f} GB free. Free up space or delete old reports, "
+            f"then try again."
+        )
 
 
 # ==================================================

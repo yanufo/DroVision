@@ -262,3 +262,13 @@ def test_drone_models_rejects_unknown_type():
     response = client.get("/api/v1/drone-models", params={"inspection_type": "wind"})
 
     assert response.status_code == 422
+
+
+def test_create_refused_when_disk_is_full(fake, monkeypatch):
+    monkeypatch.setattr(config, "STORAGE_FLOOR_BYTES", 10**18)
+
+    response = upload()
+
+    assert response.status_code == 507
+    assert response.json()["code"] == "insufficient_storage"
+    fake.queries.create_report.assert_not_called()

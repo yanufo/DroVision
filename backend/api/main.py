@@ -31,6 +31,7 @@ STATUS_CODES = {
     errors.DuplicateReportError: 409,
     errors.ReportStateError: 409,
     errors.PipelineError: 502,
+    errors.InsufficientStorageError: 507,
 }
 
 

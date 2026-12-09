@@ -53,7 +53,7 @@ def find_problem(
 # ==================================================
 
 @st.dialog("New Right-of-Way Inspection", width="large")
-def new_report_dialog():
+def new_row_report_dialog():
 
     # --------------------------------------------------
     # Form key

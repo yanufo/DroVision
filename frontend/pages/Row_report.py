@@ -4,12 +4,12 @@ from frontend import api_client
 from frontend.api_client import ApiError
 from frontend.components.filters import render_row_filter
 from frontend.components.report_table import display_table
-from frontend.components.upload import new_report_dialog
+from frontend.components.row_upload import new_row_report_dialog
 
 st.title("Right-of-Way Inspection")
 
 if st.button("➕ New Report", type="primary", use_container_width=True):
-    new_report_dialog()
+    new_row_report_dialog()
 
 try:
     # The unfiltered list provides the choices in the filter panel.

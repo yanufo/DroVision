@@ -7,9 +7,39 @@ Streamlit (frontend/) ──HTTP──> FastAPI (backend/) ──> MySQL (databa
                                      └──> Airflow API  start, check and stop runs
 ```
 
-- **Frontend**: collects input and shows results. It only uses `frontend/api_client.py`, so another frontend can replace it without backend changes.
+- **Frontend**: collects input and shows results. It only uses `frontend/api_client.py`, so another frontend can replace it without backend changes. The Streamlit app is a prototype.
 - **Backend**: validation, files, database, pipeline triggering and status tracking.
 - **Airflow DAGs**: all preprocessing, AI and report generation. They live outside this repository.
+
+## Who checks what
+
+Each rule has one owner.
+
+| Layer | Owns | Rule of thumb |
+|---|---|---|
+| Frontend | The form, progress and messages. It asks the backend (`/upload-limits` for its pickers, `/check` for problems) and shows the answers | Decides nothing about validity, so a new UI copies no rules ([docs/api.md, "Building a client"](api.md#building-a-client)) |
+| Backend | Every rule that needs only the request, file names and sizes, the database or the disk: fields, report name, drone model, file types, pairing, counts, sizes, duplicates, report state, completeness. All in `backend/upload_rules.py`, run by `/check`, on upload and on submit | If it can be decided without opening a file, the backend decides it, before anything is sent |
+| Pipeline | What is in the files: decoding, ODX, temperatures, AI, the report. Sorting the handed-over folders into the layout it works with | It checks its input again as a guard, in the Airflow log; a folder the backend made never fails those checks |
+
+Disk space is the one exception: `GET /storage` warns and the user may continue; on upload the backend refuses only when the disk would nearly fill.
+
+### Solar handover
+
+What the backend guarantees when it triggers `SolarPreprocessingPipeline`. The pipeline repository documents the same layout as its input.
+
+```
+/data/solar/<report_name>/
+├── report_metadata.json   drone_model, UAV_ID, report_name, inspection_site, inspection_datetime
+├── mapping/               JPEG
+├── thermal/EO/            JPEG
+└── thermal/IR/            R-JPEG, numbered like their EO images
+```
+
+Files are exactly as uploaded: the folders a user chooses are the folders the pipeline gets. Thermal EO and IR hold the same number of images. The pipeline creates everything else (`mapping/images`, `mapping/metadata`, `thermal/metadata`, `thermal/processed`, `Output`).
+
+### Right-of-Way handover
+
+`<uav>_<YYYY-MM-DD>_<HHMMSS>_<clearance>.mp4` and `.srt` in `directories.input`, then `.dropbox` with the same name. The pipeline image is not in this repository; what it checks inside the files is not known here.
 - **Networking**: the API container joins Airflow's Docker network (`AIRFLOW_NETWORK`, default `airflow_default`) and calls `http://airflow-webserver:8080`. Airflow must be started first.
 
 `tests/test_layers.py` fails if the frontend imports the backend, or the backend imports Streamlit.
@@ -47,14 +77,7 @@ Deleting an unfinished report stops its run, looking the run up first if its ID 
 2. Images arrive in any number of requests.
 3. `submit` compares the file counts, writes `report_metadata.json`, and triggers `SolarPreprocessingPipeline` with `{"conf": {"report_name": "..."}}`.
 
-```
-/data/solar/<report_name>/
-├── report_metadata.json
-├── mapping/
-├── thermal/EO/
-├── thermal/IR/
-└── Output/             created by the pipeline (Report.html)
-```
+The folder is laid out as in [Solar handover](#solar-handover); the pipeline adds `Output/` with `Report.html`.
 
 **No duplicate runs:** one atomic `UPDATE` decides which submit wins. The backend chooses the run ID and stores it in `pipeline_run_id` before calling Airflow. If the answer is lost, it looks the run up instead of sending it again.
 
@@ -109,7 +132,7 @@ The database is `drovision_db` on the `drovision-mysql` container.
 |---|---|
 | `inspection_types` | `row`, `solar` |
 | `drone_models` | Drone models by name |
-| `inspection_type_drone_models` | Which drone models may be chosen for which inspection type. Right-of-Way: DrN-25. Solar: DJI M4T, DJI M4TD, DrN-25 |
+| `inspection_type_drone_models` | Which drone models may be chosen for which inspection type. Right-of-Way: DrN-25. Solar: DJI M4T, DJI M4TD (DrN-25 is not offered for Solar until the pipeline can decode its thermal data) |
 | `inspection_reports` | Fields of every report: type, report name (unique per type), UAV ID, drone model, inspection date/time, status, error, run ID, input path |
 | `report_outputs` | Output files, one path per kind: `report` (HTML), `video`, `debug`. Solar has only `report` |
 | `row_report_details` | Safe clearance distance and the pipeline filename (unique) |

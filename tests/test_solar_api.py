@@ -8,7 +8,7 @@ import requests
 from fastapi.testclient import TestClient
 from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 
-from backend import airflow, config, solar_service
+from backend import airflow, config, solar_service, upload_rules
 from backend.api.main import app
 from tests.fakes import FakeResponse, FakeSolarQueries
 
@@ -59,10 +59,10 @@ def submit(counts=COUNTS):
 
 def create_and_upload():
     assert create().status_code == 201
-    assert upload("mapping", "DJI_1.JPG").json() == {"file_count": 1}
-    assert upload("mapping", "DJI_2.JPG").json() == {"file_count": 2}
-    upload("thermal_eo", "DJI_1_V.JPG")
-    upload("thermal_ir", "DJI_1_T.JPG")
+    assert upload("mapping", "DJI_0001.JPG").json() == {"file_count": 1}
+    assert upload("mapping", "DJI_0002.JPG").json() == {"file_count": 2}
+    upload("thermal_eo", "DJI_0003_V.JPG")
+    upload("thermal_ir", "DJI_0003_T.JPG")
 
 
 def test_complete_submission(http):
@@ -77,10 +77,10 @@ def test_complete_submission(http):
     files = {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
     assert files == {
         "report_metadata.json",
-        "mapping/DJI_1.JPG",
-        "mapping/DJI_2.JPG",
-        "thermal/EO/DJI_1_V.JPG",
-        "thermal/IR/DJI_1_T.JPG",
+        "mapping/DJI_0001.JPG",
+        "mapping/DJI_0002.JPG",
+        "thermal/EO/DJI_0003_V.JPG",
+        "thermal/IR/DJI_0003_T.JPG",
     }
     assert json.loads((root / "report_metadata.json").read_text()) == {
         "drone_model": "DJI M4TD",
@@ -112,17 +112,19 @@ def test_responses_hide_internal_fields():
         assert not {"input_path", "output_path", "pipeline_run_id"} & set(body)
 
 
-@pytest.mark.parametrize("drone_model", ["DJI M4T", "DJI M4TD", "DrN-25"])
+@pytest.mark.parametrize("drone_model", ["DJI M4T", "DJI M4TD"])
 def test_allowed_drone_models(drone_model, db):
     assert create(drone_model=drone_model).status_code == 201
 
 
-@pytest.mark.parametrize("drone_model", ["DJI M3T", "dji m4td", "Other"])
+# DrN-25 is refused until the Solar pipeline can decode its thermal data
+@pytest.mark.parametrize("drone_model", ["DJI M3T", "dji m4td", "DrN-25", "Other"])
 def test_other_drone_models_are_refused(drone_model, db):
     response = create(drone_model=drone_model)
 
     assert response.status_code == 400
-    assert "DJI M4T, DJI M4TD, DrN-25" in response.json()["detail"]
+    assert "DJI M4T, DJI M4TD" in response.json()["detail"]
+    assert "DrN-25" not in response.json()["detail"]
     assert not db.rows
 
 
@@ -174,7 +176,9 @@ def test_folders_take_permissions_of_base_folder():
 ])
 def test_invalid_filename(name):
     with pytest.raises(solar_service.ValidationError):
-        solar_service.check_filename(name, solar_service.JPEG_EXTENSIONS)
+        upload_rules.raise_first(
+            upload_rules.solar_file_problems("mapping", "DJI M4TD", [name])
+        )
 
 
 @pytest.mark.parametrize("dataset, name, drone_model, status", [
@@ -182,11 +186,8 @@ def test_invalid_filename(name):
     ("thermal_ir", "a.jpg", "DJI M4TD", 200),
     ("thermal_ir", "a.bin", "DJI M4TD", 400),
     ("thermal_ir", "a.png", "DJI M4TD", 400),
-    ("thermal_ir", "a.bin", "DrN-25", 200),
-    ("thermal_ir", "a.XML", "DrN-25", 200),
-    ("thermal_ir", "a.jpg", "DrN-25", 400),
-    ("mapping", "a.bin", "DrN-25", 400),
-    ("thermal_eo", "a.xml", "DrN-25", 400),
+    ("thermal_ir", "a.bin", "DJI M4T", 400),
+    ("mapping", "a.xml", "DJI M4T", 400),
 ])
 def test_file_types_per_dataset_and_drone(dataset, name, drone_model, status):
     create(drone_model=drone_model)
@@ -228,32 +229,6 @@ def test_folder_limit_is_per_dataset(small_limit):
     upload("mapping", "a.jpg", content=b"1234567890")
 
     assert upload("thermal_eo", "b.jpg", content=b"1234567890").status_code == 200
-
-
-def upload_drn25(*ir_names):
-    assert create(drone_model="DrN-25").status_code == 201
-    upload("mapping", "a.jpg")
-    upload("thermal_eo", "b.jpg")
-    upload("thermal_ir", *ir_names)
-
-
-def test_drn25_paired_ir_files_are_processed(http):
-    upload_drn25("IR_1.bin", "IR_1.xml")
-    response = submit({"mapping": 1, "thermal_eo": 1, "thermal_ir": 2})
-    assert response.status_code == 202
-    http.assert_called_once()
-
-
-@pytest.mark.parametrize("names, missing", [
-    (("IR_1.bin", "IR_1.xml", "IR_2.bin"), "IR_2.bin"),
-    (("IR_1.bin", "IR_1.xml", "IR_3.xml"), "IR_3.xml"),
-])
-def test_drn25_unpaired_ir_file_is_refused(http, names, missing):
-    upload_drn25(*names)
-    response = submit({"mapping": 1, "thermal_eo": 1, "thermal_ir": 3})
-    assert response.status_code == 400
-    assert missing in response.json()["detail"]
-    http.assert_not_called()
 
 
 def test_one_bad_file_rejects_the_request():
@@ -371,7 +346,7 @@ def test_submitted_report_cannot_be_discarded():
     response = client.delete(f"{URL}/1", params={"unsubmitted_only": "true"})
 
     assert response.status_code == 409
-    assert (config.SOLAR_DIR / NAME / "mapping/DJI_1.JPG").exists()
+    assert (config.SOLAR_DIR / NAME / "mapping/DJI_0001.JPG").exists()
 
 
 def stop_calls(http):
@@ -442,7 +417,7 @@ def test_delete_keeps_everything_when_airflow_is_unreachable(http, db):
 
     assert response.status_code == 502
     assert 1 in db.rows
-    assert (config.SOLAR_DIR / NAME / "mapping/DJI_1.JPG").exists()
+    assert (config.SOLAR_DIR / NAME / "mapping/DJI_0001.JPG").exists()
 
 
 def test_archive(db, tmp_path):
@@ -498,7 +473,7 @@ def test_upload_refused_when_disk_is_full(monkeypatch):
     assert create().status_code == 201
     monkeypatch.setattr(config, "STORAGE_FLOOR_BYTES", 10**18)
 
-    response = upload("mapping", "DJI_1.JPG")
+    response = upload("mapping", "DJI_0001.JPG")
 
     assert response.status_code == 507
     assert response.json()["code"] == "insufficient_storage"
@@ -536,7 +511,7 @@ def test_failed_report_can_be_changed(db):
     assert response.json()["report_name"] == "renamed"
     assert response.json()["inspection_site"] == "Other Farm"
     assert not (config.SOLAR_DIR / NAME).exists()
-    assert (config.SOLAR_DIR / "renamed/mapping/DJI_1.JPG").exists()
+    assert (config.SOLAR_DIR / "renamed/mapping/DJI_0001.JPG").exists()
     assert db.rows[1]["input_path"] == str(config.SOLAR_DIR / "renamed")
 
 
@@ -551,14 +526,14 @@ def test_changed_report_is_retried_with_its_new_information(http, db):
     assert http.call_args.kwargs["json"]["conf"] == {"report_name": "renamed"}
 
 
-def test_retry_with_other_drone_needs_matching_ir_files(http, db):
+def test_failed_report_cannot_change_to_drn25(db):
     create_failed(db)
-    client.patch(f"{URL}/1", json={**REPORT, "drone_model": "DrN-25"})
 
-    response = client.post(f"{URL}/1/submit", json={})
+    response = client.patch(f"{URL}/1", json={**REPORT, "drone_model": "DrN-25"})
 
     assert response.status_code == 400
-    assert "Please replace them" in response.json()["detail"]
+    assert response.json()["field"] == "drone_model"
+    assert db.rows[1]["drone_model"] == REPORT["drone_model"]
     assert db.rows[1]["status"] == "Failed"
 
 
@@ -569,7 +544,7 @@ def test_rename_to_taken_name_is_refused(db):
     response = client.patch(f"{URL}/1", json={**REPORT, "report_name": "taken"})
 
     assert (response.status_code, response.json()["code"]) == (409, "duplicate_report")
-    assert (config.SOLAR_DIR / NAME / "mapping/DJI_1.JPG").exists()
+    assert (config.SOLAR_DIR / NAME / "mapping/DJI_0001.JPG").exists()
     assert db.rows[1]["report_name"] == NAME
 
 
@@ -580,7 +555,7 @@ def test_rename_refused_by_database_restores_folder(db, monkeypatch):
     response = client.patch(f"{URL}/1", json={**REPORT, "report_name": "renamed"})
 
     assert response.status_code == 409
-    assert (config.SOLAR_DIR / NAME / "mapping/DJI_1.JPG").exists()
+    assert (config.SOLAR_DIR / NAME / "mapping/DJI_0001.JPG").exists()
     assert not (config.SOLAR_DIR / "renamed").exists()
 
 
@@ -612,7 +587,7 @@ def test_dataset_of_failed_report_can_be_replaced(http, db):
     assert response.status_code == 202
     mapping = config.SOLAR_DIR / NAME / "mapping"
     assert sorted(p.name for p in mapping.iterdir()) == ["NEW_1.JPG"]
-    assert (config.SOLAR_DIR / NAME / "thermal/EO/DJI_1_V.JPG").exists()
+    assert (config.SOLAR_DIR / NAME / "thermal/EO/DJI_0003_V.JPG").exists()
 
 
 def test_retry_with_wrong_counts_is_refused(http, db):
@@ -633,4 +608,4 @@ def test_dataset_cannot_be_cleared_while_submitted(db, status):
     db.rows[1]["status"] = status
 
     assert client.delete(f"{URL}/1/datasets/mapping/files").status_code == 409
-    assert (config.SOLAR_DIR / NAME / "mapping/DJI_1.JPG").exists()
+    assert (config.SOLAR_DIR / NAME / "mapping/DJI_0001.JPG").exists()

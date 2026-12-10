@@ -107,4 +107,13 @@ def test_upload_limits_endpoint(monkeypatch):
 
     response = client.get("/api/v1/upload-limits")
 
-    assert response.json() == {"solar_max_folder_size": 3 * GB}
+    body = response.json()
+    assert body["solar_max_folder_size"] == 3 * GB
+    assert list(body["solar_file_types"]) == ["DJI M4T", "DJI M4TD"]
+    assert body["solar_file_types"]["DJI M4TD"] == {
+        "mapping": [".jpg", ".jpeg"],
+        "thermal_eo": [".jpg", ".jpeg"],
+        "thermal_ir": [".jpg", ".jpeg"],
+    }
+    assert body["row_file_types"] == {"video": [".mp4"], "srt": [".srt"]}
+    assert body["report_name_pattern"]

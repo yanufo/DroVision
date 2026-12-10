@@ -24,6 +24,10 @@ class FakeSolarQueries:
         }
         return report_id
 
+    def name_taken(self, report_name, exclude_id=None):
+        return any(r["report_name"] == report_name
+                   for i, r in self.rows.items() if i != exclude_id)
+
     def get_report(self, report_id):
         row = self.rows.get(report_id)
         return dict(row) if row else None

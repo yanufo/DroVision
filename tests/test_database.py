@@ -46,7 +46,11 @@ def database(monkeypatch):
     monkeypatch.setenv("DB_NAME", "")
     execute("DROP DATABASE IF EXISTS drovision_db", "CREATE DATABASE drovision_db")
     monkeypatch.setenv("DB_NAME", "drovision_db")
-    assert run_migrations() == ["001_initial_schema.sql", "002_notifications.sql"]
+    assert run_migrations() == [
+        "001_initial_schema.sql",
+        "002_notifications.sql",
+        "003_remove_solar_drn25.sql",
+    ]
 
 
 def create_row(name="r1", uav_id="7", clearance=5, drone_model="DrN-25", when=WHEN):
@@ -84,7 +88,7 @@ def test_migrations_run_once():
 
 def test_drone_models_per_inspection_type():
     assert reference_queries.get_drone_models("row") == ["DrN-25"]
-    assert reference_queries.get_drone_models("solar") == ["DJI M4T", "DJI M4TD", "DrN-25"]
+    assert reference_queries.get_drone_models("solar") == ["DJI M4T", "DJI M4TD"]
     assert reference_queries.get_drone_models("wind") == []
 
 
@@ -95,9 +99,11 @@ def test_row_refuses_other_drone_models(drone_model):
     assert count("inspection_reports") == 0
 
 
-def test_solar_refuses_unknown_drone_model():
+# DrN-25 is refused until the Solar pipeline can decode its thermal data
+@pytest.mark.parametrize("drone_model", ["Other", "DrN-25"])
+def test_solar_refuses_other_drone_models(drone_model):
     with pytest.raises(IntegrityError):
-        create_solar(drone_model="Other")
+        create_solar(drone_model=drone_model)
 
 
 def test_row_create_and_read():
@@ -123,6 +129,25 @@ def test_row_uniqueness():
     # Any difference is enough
     assert create_row("r3", clearance=6)[1] is None
     assert count("inspection_reports") == 2
+
+
+def test_row_find_taken_matches_create():
+    create_row("r1")
+    filename = f"7_{WHEN:%Y-%m-%d_%H%M%S}_5"
+
+    assert row_queries.find_taken("r1", "other") == "report_name"
+    assert row_queries.find_taken("r2", filename) == "filename"
+    assert row_queries.find_taken("r2", "other") is None
+
+
+def test_solar_name_taken():
+    report_id = create_solar("a")
+    create_row("b")
+
+    assert solar_queries.name_taken("a")
+    assert not solar_queries.name_taken("a", exclude_id=report_id)
+    # Names are unique per inspection type
+    assert not solar_queries.name_taken("b")
 
 
 def test_report_names_are_unique_per_inspection_type():
@@ -257,7 +282,7 @@ def update_solar(report_id, name="b", **overrides):
         "report_name": name,
         "uav_id": "42",
         "inspection_datetime": WHEN,
-        "drone_model": "DrN-25",
+        "drone_model": "DJI M4T",
         "inspection_site": "Toyota",
         "input_path": f"/data/solar/{name}",
         **overrides,
@@ -272,7 +297,7 @@ def test_solar_failed_report_can_be_changed():
     report = solar_queries.get_report(report_id)
     assert report["report_name"] == "b"
     assert report["uav_id"] == "42"
-    assert report["drone_model"] == "DrN-25"
+    assert report["drone_model"] == "DJI M4T"
     assert report["inspection_site"] == "Toyota"
     assert report["input_path"] == "/data/solar/b"
     assert report["status"] == "Failed"
@@ -303,7 +328,7 @@ def test_discard_frees_the_name():
 
 def test_solar_filters():
     create_solar("a")
-    create_solar("b", uav_id="2", drone_model="DrN-25", inspection_site="Toyota")
+    create_solar("b", uav_id="2", drone_model="DJI M4T", inspection_site="Toyota")
 
     def names(**filters):
         return [r["report_name"] for r in solar_queries.get_reports(**filters)]
@@ -313,7 +338,7 @@ def test_solar_filters():
     assert names(drone_models=["DJI M4TD"]) == ["a"]
     assert names(uav_ids=["2"], statuses=["Uploading"]) == ["b"]
     assert names(sort="report_name", order="asc") == ["a", "b"]
-    assert names(sort="drone_model", order="asc") == ["a", "b"]
+    assert names(sort="drone_model", order="asc") == ["b", "a"]
 
 
 @pytest.mark.parametrize("status", ["Uploading", "Queued", "Processing", "Completed"])

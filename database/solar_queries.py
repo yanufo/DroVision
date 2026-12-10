@@ -125,6 +125,19 @@ def create_report(
         raise
 
 
+def name_taken(report_name, exclude_id=None):
+    """Whether another Solar report has this name."""
+    with transaction() as cursor:
+        cursor.execute(
+            """
+            SELECT 1 FROM inspection_reports
+            WHERE inspection_type = 'solar' AND report_name = %s AND id <> %s
+            """,
+            (report_name, exclude_id or 0),
+        )
+        return cursor.fetchone() is not None
+
+
 def update_details(
     report_id,
     report_name,

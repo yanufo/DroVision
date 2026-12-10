@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from backend import config, row_service
 from backend.api.main import app
+from backend.errors import ValidationError
 
 NAME = "7_2026-01-02_030405_15"
 
@@ -111,6 +112,7 @@ def test_create_duplicate(fake):
     assert response.json() == {
         "code": "duplicate_report",
         "detail": "A report with this name already exists.",
+        "field": "report_name",
     }
 
 
@@ -134,7 +136,7 @@ def test_create_rejects_invalid_name_or_drone(fake, field, value):
 
 
 def test_service_validation_error(monkeypatch):
-    error = row_service.ValidationError("Please enter a UAV ID.")
+    error = ValidationError("Please enter a UAV ID.")
     monkeypatch.setattr(row_service, "create_report", Mock(side_effect=error))
 
     response = upload()
@@ -250,7 +252,7 @@ def test_filename_keeps_leading_zeros():
 
 @pytest.mark.parametrize("inspection_type, expected", [
     ("row", ["DrN-25"]),
-    ("solar", ["DJI M4T", "DJI M4TD", "DrN-25"]),
+    ("solar", ["DJI M4T", "DJI M4TD"]),
 ])
 def test_drone_models(inspection_type, expected):
     response = client.get("/api/v1/drone-models", params={"inspection_type": inspection_type})

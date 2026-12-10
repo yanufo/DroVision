@@ -5,13 +5,11 @@ submitted. Only submit_report() starts the pipeline. backend/status_sync.py
 follows the run from there.
 """
 
-import re
 from datetime import datetime, timezone
-from pathlib import Path
 
 import requests
 
-from backend import airflow, config, status_sync, storage, validation
+from backend import airflow, config, status_sync, storage, upload_rules, validation
 from backend.errors import (
     DuplicateReportError,
     NotFoundError,
@@ -22,44 +20,6 @@ from backend.errors import (
 from database import solar_queries as queries
 
 INSPECTION_TYPE = "solar"
-
-JPEG_EXTENSIONS = {".jpg", ".jpeg"}
-
-# DrN-25 thermal IR images come as raw .bin files, each with an .xml file of
-# the same name.
-RAW_IR_EXTENSIONS = {".bin", ".xml"}
-RAW_IR_DRONES = {"DrN-25"}
-
-DATASET_LABELS = {
-    "mapping": "Mapping mission: EO images",
-    "thermal_eo": "Thermal mission: EO images",
-    "thermal_ir": "Thermal mission: IR images",
-}
-
-
-def allowed_extensions(dataset, drone_model):
-    """The file extensions a dataset accepts for the drone model."""
-    if dataset == "thermal_ir" and drone_model in RAW_IR_DRONES:
-        return RAW_IR_EXTENSIONS
-    return JPEG_EXTENSIONS
-
-
-def unpaired_file(filenames):
-    """The first .bin without its .xml, or .xml without its .bin, or None."""
-    stems = {".bin": set(), ".xml": set()}
-
-    for filename in filenames:
-        path = Path(filename)
-        if path.suffix.lower() in stems:
-            stems[path.suffix.lower()].add(path.stem)
-
-    for suffix, other in ((".bin", ".xml"), (".xml", ".bin")):
-        missing = sorted(stems[suffix] - stems[other])
-        if missing:
-            return f"{missing[0]}{suffix} has no {missing[0]}{other}"
-
-    return None
-
 
 # ==================================================
 # READ
@@ -92,6 +52,73 @@ def get_statuses(report_ids):
 def find_html_report(report):
     """Return the Path of the generated HTML report, or None."""
     return storage.find_file(report["output_path"])
+
+
+# ==================================================
+# CHECK
+# ==================================================
+
+REQUIRED = {
+    "inspection_site": "Please enter the inspection site.",
+    "uav_id": "Please enter a UAV ID.",
+    "inspection_datetime": "Please select an inspection date/time.",
+}
+
+
+def check_report(details, files, report_id=None):
+    """Every problem a report would run into, before any file is sent.
+
+    details: the fields of NewSolarReport, any of them empty.
+    files: {dataset: {name: size}} of the files the client is about to send.
+    report_id: for a Failed report about to be retried. Its datasets that
+    are not in files keep their uploaded files, which are checked instead.
+
+    Returns a list of problems (upload_rules.problem), empty if all is well.
+    The same rules run again on upload and on submit.
+    """
+
+    report = get_report(report_id) if report_id is not None else None
+
+    if report is not None and report["status"] != "Failed":
+        raise ReportStateError("Only a failed report can be changed.")
+
+    report_name = details.get("report_name") or ""
+    drone_model = details.get("drone_model") or ""
+
+    problems = validation.report_name_problems(report_name)
+
+    if not problems:
+        own = report is not None and report["report_name"] == report_name
+        if queries.name_taken(report_name, exclude_id=report_id):
+            problems.append(upload_rules.problem(
+                "report_name", "A report with this name already exists."
+            ))
+        elif not own and storage.solar_report_dir(report_name).exists():
+            problems.append(upload_rules.problem(
+                "report_name", "A folder with this report name already exists."
+            ))
+
+    drone_problems = validation.drone_model_problems(INSPECTION_TYPE, drone_model)
+    problems += drone_problems
+    problems += upload_rules.required_problems(details, REQUIRED)
+
+    if report is not None:
+        kept = [d for d in upload_rules.SOLAR_DATASETS if d not in files]
+        files = {**_files_on_disk(report["report_name"], kept), **files}
+
+    if drone_problems:
+        # The file types depend on the drone model; say only what is missing.
+        problems += [
+            upload_rules.problem(dataset, f"Please choose a folder for '{label}'.")
+            for dataset, label in upload_rules.SOLAR_DATASETS.items()
+            if not files.get(dataset)
+        ]
+    else:
+        problems += upload_rules.solar_problems(
+            drone_model, files, config.SOLAR_MAX_FOLDER_BYTES
+        )
+
+    return problems
 
 
 # ==================================================
@@ -137,36 +164,28 @@ def create_report(
     return report_id
 
 
-def check_filename(filename, extensions):
-    valid = (
-        filename
-        and len(filename.encode()) <= 200
-        and not filename.startswith(".")
-        and not re.search(r'[/\\\x00-\x1f]', filename)
-        and Path(filename).suffix.lower() in extensions
-    )
-
-    if not valid:
-        raise ValidationError(
-            f"'{filename}' is not an accepted file. Use a plain file name ending "
-            f"in {', '.join(sorted(extensions))}."
-        )
-
-
 def add_files(report_id, dataset, files):
     """Save (filename, binary file object) pairs. Returns the dataset's file count.
 
     A file that was already uploaded is replaced, so clients can retry.
+    Only the rules about single files apply here. The rules about the whole
+    set (duplicates, EO/IR pairs) are checked on submit.
     """
 
     report = _editable_files(report_id)
-    extensions = allowed_extensions(dataset, report["drone_model"])
-
-    for filename, _ in files:
-        check_filename(filename, extensions)
 
     incoming = {filename: storage.file_size(source) for filename, source in files}
-    check_folder_size(report, dataset, incoming)
+
+    # Files with the same names are replaced, so their current size does not count.
+    sizes = storage.solar_file_sizes(report["report_name"], dataset)
+    sizes.update(incoming)
+
+    upload_rules.raise_first(
+        upload_rules.solar_file_problems(dataset, report["drone_model"], incoming)
+        + upload_rules.size_problems(
+            dataset, sum(sizes.values()), config.SOLAR_MAX_FOLDER_BYTES
+        )
+    )
 
     storage.ensure_room(
         storage.solar_report_dir(report["report_name"]),
@@ -177,24 +196,6 @@ def add_files(report_id, dataset, files):
         storage.save_solar_file(report["report_name"], dataset, filename, source)
 
     return storage.count_solar_files(report["report_name"])[dataset]
-
-
-def check_folder_size(report, dataset, incoming):
-    """Refuse files that would take the dataset over its size limit.
-
-    incoming is {filename: size}. Files with the same names are replaced, so
-    their current size does not count.
-    """
-
-    sizes = storage.solar_file_sizes(report["report_name"], dataset)
-    sizes.update(incoming)
-    limit = config.SOLAR_MAX_FOLDER_BYTES
-
-    if sum(sizes.values()) > limit:
-        raise ValidationError(
-            f"'{DATASET_LABELS[dataset]}' may be at most "
-            f"{limit / 1024**3:g} GB in total."
-        )
 
 
 def _editable_files(report_id):
@@ -364,14 +365,28 @@ def make_metadata(report):
     }
 
 
+def _files_on_disk(report_name, datasets=upload_rules.SOLAR_DATASETS):
+    """{dataset: {name: size}} of the uploaded files."""
+    return {
+        dataset: storage.solar_file_sizes(report_name, dataset)
+        for dataset in datasets
+    }
+
+
 def check_files(report, expected_files):
-    counts = storage.count_solar_files(report["report_name"])
+    """Check the files on disk before processing.
 
-    for dataset, count in counts.items():
-        if count == 0:
-            raise ValidationError(f"The dataset '{dataset}' has no images.")
+    All rules again, as a retry may have changed the drone model, and the
+    handover to the pipeline must hold.
+    """
 
-    check_file_types(report)
+    files = _files_on_disk(report["report_name"])
+
+    upload_rules.raise_first(upload_rules.solar_problems(
+        report["drone_model"], files, config.SOLAR_MAX_FOLDER_BYTES
+    ))
+
+    counts = {dataset: len(names) for dataset, names in files.items()}
 
     if expected_files is None:
         # A retry without changes: the files were checked the first time.
@@ -383,27 +398,6 @@ def check_files(report, expected_files):
             for dataset, count in counts.items()
         )
         raise ValidationError(f"The upload is incomplete ({details}).")
-
-
-def check_file_types(report):
-    """Check the files on disk, as a retry may have changed the drone model."""
-
-    drone_model = report["drone_model"]
-
-    for dataset, label in DATASET_LABELS.items():
-        extensions = allowed_extensions(dataset, drone_model)
-        names = storage.solar_file_sizes(report["report_name"], dataset)
-
-        if any(Path(name).suffix.lower() not in extensions for name in names):
-            raise ValidationError(
-                f"'{label}' must be {', '.join(sorted(extensions))} files for "
-                f"{drone_model}. Please replace them."
-            )
-
-        if extensions == RAW_IR_EXTENSIONS:
-            problem = unpaired_file(names)
-            if problem:
-                raise ValidationError(f"'{label}': {problem}.")
 
 
 def submit_report(report_id, expected_files=None):

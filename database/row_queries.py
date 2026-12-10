@@ -108,6 +108,30 @@ def get_statuses(report_ids):
         return cursor.fetchall()
 
 
+def find_taken(report_name, filename):
+    """"report_name" or "filename" if another report has it, else None.
+
+    The same answer create_report() would give, without creating anything.
+    """
+    with transaction() as cursor:
+        cursor.execute(
+            """
+            SELECT 1 FROM inspection_reports
+            WHERE inspection_type = 'row' AND report_name = %s
+            """,
+            (report_name,),
+        )
+        if cursor.fetchone() is not None:
+            return "report_name"
+        cursor.execute(
+            "SELECT 1 FROM row_report_details WHERE pipeline_filename = %s",
+            (filename,),
+        )
+        if cursor.fetchone() is not None:
+            return "filename"
+    return None
+
+
 def create_report(
     report_name,
     drone_model,

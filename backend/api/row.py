@@ -1,7 +1,6 @@
 """Right-of-Way endpoints."""
 
 from datetime import date
-from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Form, Query, UploadFile
@@ -12,14 +11,16 @@ from starlette.background import BackgroundTask
 from backend import row_service
 from backend.api.schemas import (
     ArchiveRequest,
+    CheckResult,
     CreatedReport,
     Order,
     ReportStatus,
+    RowCheck,
     RowReport,
     RowStatus,
     errors,
 )
-from backend.errors import NotFoundError, ValidationError
+from backend.errors import NotFoundError
 
 router = APIRouter(prefix="/row/reports", tags=["Right-of-Way"])
 
@@ -91,10 +92,6 @@ def create_report(
     UAV ID, inspection date/time and safe clearance together must be unique:
     they make the filename the pipeline works with.
     """
-    for upload, extension in ((video, ".mp4"), (srt, ".srt")):
-        if Path(upload.filename or "").suffix.lower() != extension:
-            raise ValidationError(f"Please upload a file ending in {extension}.")
-
     report_id = row_service.create_report(
         report_name=report_name.strip(),
         drone_model=drone_model.strip(),
@@ -103,9 +100,27 @@ def create_report(
         safe_clearance=safe_clearance,
         video=video.file,
         srt=srt.file,
+        video_name=video.filename,
+        srt_name=srt.filename,
     )
 
     return {"id": report_id}
+
+
+@router.post("/check", response_model=CheckResult)
+def check_report(check: RowCheck):
+    """Everything that would go wrong, before the video is sent.
+
+    Send the form as it stands and the names and sizes of the two files.
+    Every problem comes back, each with the field it is about; none means
+    `POST /row/reports` will accept the report. It runs the same checks.
+    """
+    details = check.model_dump(exclude={"video", "srt"})
+    filenames = {
+        "video": check.video and check.video.name,
+        "srt": check.srt and check.srt.name,
+    }
+    return {"problems": row_service.check_report(details, filenames)}
 
 
 # Must come before /{report_id}

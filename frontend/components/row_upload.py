@@ -1,4 +1,9 @@
-import re
+"""The form for a new Right-of-Way report.
+
+It decides nothing itself: the server says which files the pickers take
+(upload_limits) and what is wrong (POST /row/reports/check), before the
+video is sent. See docs/api.md, "Right-of-Way".
+"""
 
 import streamlit as st
 
@@ -6,9 +11,18 @@ from frontend import api_client
 from frontend.api_client import ApiError
 from frontend.components.drone_select import drone_model_select
 from frontend.components.storage_check import check_storage_again, storage_notice
+from frontend.components.upload_check import (
+    check_failed,
+    check_row,
+    picker_types,
+    show_problems,
+    types_text,
+    upload_limits,
+)
 from frontend.paths import IMAGES_DIR
 
-REPORT_NAME_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}"
+# If the server cannot say; the check will then report the problem.
+DEFAULT_FILE_TYPES = {"video": [".mp4"], "srt": [".srt"]}
 
 # Streamlit has no option for the texts of a file picker, so CSS replaces
 # "Upload" on the button and hides Streamlit's limit line: the caption under
@@ -36,52 +50,26 @@ def max_file_size_text():
     return f"{round(megabytes / 1024, 1):g} GB"
 
 
-def file_picker(label, file_type, key):
+def file_types():
+    try:
+        return upload_limits()["row_file_types"]
+    except ApiError:
+        return DEFAULT_FILE_TYPES
+
+
+def file_picker(label, types, key):
     """A single-file picker with a hint that files can be dragged onto it."""
-    upload = st.file_uploader(label, type=[file_type], key=key)
+    upload = st.file_uploader(label, type=picker_types(types), key=key)
     st.caption(
         "Drag and drop a file, or click Upload file. "
-        f"Max {max_file_size_text()} · {file_type.upper()}"
+        f"Max {max_file_size_text()} · {types_text(types)}"
     )
     return upload
 
 
-def find_problem(
-    report_name,
-    drone_model,
-    video,
-    srt,
-    uav_id,
-    safe_clearance,
-    inspection_dt,
-):
-    """Return a message if the form is incomplete, else None."""
-
-    if not re.fullmatch(REPORT_NAME_PATTERN, report_name.strip()):
-        return (
-            "Please enter a report name: letters, digits, '_' and '-' only, "
-            "starting with a letter or digit."
-        )
-
-    if drone_model is None:
-        return "Please choose a drone model."
-
-    if video is None:
-        return "Please upload an MP4 file."
-
-    if srt is None:
-        return "Please upload an SRT file."
-
-    if not uav_id.strip().isdecimal():
-        return "Please enter a UAV ID (digits only)."
-
-    if safe_clearance is None:
-        return "Please enter the Safe Clearance Distance."
-
-    if inspection_dt is None:
-        return "Please select an inspection date/time."
-
-    return None
+def file_info(upload):
+    """(name, size) for the check, or None."""
+    return (upload.name, upload.size) if upload is not None else None
 
 
 # ==================================================
@@ -108,14 +96,16 @@ def new_row_report_dialog():
 
     st.markdown(UPLOADER_CSS, unsafe_allow_html=True)
 
+    types = file_types()
+
     with st.container(key="row_files"):
         col1, col2 = st.columns(2)
 
         with col1:
-            uploaded_video = file_picker("Choose a MP4 file", "mp4", f"video_{fk}")
+            uploaded_video = file_picker("Choose a MP4 file", types["video"], f"video_{fk}")
 
         with col2:
-            uploaded_srt = file_picker("Choose a SRT file", "srt", f"srt_{fk}")
+            uploaded_srt = file_picker("Choose a SRT file", types["srt"], f"srt_{fk}")
 
     sizes = {
         "video": uploaded_video.size if uploaded_video else 0,
@@ -211,18 +201,24 @@ def new_row_report_dialog():
 
     if start:
 
-        problem = find_problem(
-            report_name,
-            drone_model,
-            uploaded_video,
-            uploaded_srt,
-            selected_id,
-            safe_clearance,
-            inspection_dt,
-        )
+        details = {
+            "report_name": report_name.strip(),
+            "drone_model": drone_model,
+            "uav_id": selected_id.strip(),
+            "inspection_datetime": inspection_dt and inspection_dt.isoformat(),
+            "safe_clearance": safe_clearance,
+        }
 
-        if problem:
-            st.error(problem)
+        try:
+            problems = check_row(
+                details, file_info(uploaded_video), file_info(uploaded_srt)
+            )
+        except ApiError as error:
+            check_failed(error)
+            return
+
+        if problems:
+            show_problems(problems)
             return
 
         if not enough_space:

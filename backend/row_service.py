@@ -7,16 +7,16 @@ The pipeline still works with the generated filename (make_filename). The
 report name entered by the user is only displayed for now.
 """
 
+import re
 from datetime import datetime
 
 import requests
 
-from backend import airflow, config, row_status_sync, storage, validation
+from backend import airflow, config, row_status_sync, storage, upload_rules, validation
 from backend.errors import (
     DuplicateReportError,
     NotFoundError,
     PipelineError,
-    ValidationError,
 )
 from database import row_queries as queries
 
@@ -69,6 +69,90 @@ def make_filename(
     return f"{uav_id}_{date_str}_{time_str}_{safe_clearance}"
 
 
+UAV_ID_PATTERN = re.compile(r"[0-9]{1,9}")
+
+REQUIRED = {
+    "uav_id": "Please enter a UAV ID (digits only).",
+    "safe_clearance": "Please enter the Safe Clearance Distance.",
+    "inspection_datetime": "Please select an inspection date/time.",
+}
+
+FILE_LABELS = {"video": "MP4 file", "srt": "SRT file"}
+
+
+def _problems(details, filenames):
+    """Problems of the fields and files, without the database's duplicates.
+
+    details: report_name, drone_model, uav_id, inspection_datetime,
+    safe_clearance, any of them empty. filenames: {"video", "srt"} -> name or None.
+    """
+
+    problems = validation.report_name_problems(details.get("report_name") or "")
+    problems += validation.drone_model_problems(
+        INSPECTION_TYPE, details.get("drone_model") or ""
+    )
+    problems += upload_rules.required_problems(details, REQUIRED)
+
+    uav_id = details.get("uav_id")
+    if uav_id and not UAV_ID_PATTERN.fullmatch(uav_id):
+        problems.append(upload_rules.problem(
+            "uav_id", "The UAV ID may only contain digits (at most 9)."
+        ))
+
+    clearance = details.get("safe_clearance")
+    if clearance is not None and not 0 <= clearance <= 200:
+        problems.append(upload_rules.problem(
+            "safe_clearance", "The Safe Clearance Distance must be 0 to 200 m."
+        ))
+
+    for kind, label in FILE_LABELS.items():
+        name = filenames.get(kind)
+        if not name:
+            problems.append(upload_rules.problem(kind, f"Please upload an {label}."))
+        else:
+            problems += upload_rules.file_problems(
+                kind, label, [name], upload_rules.ROW_FILE_TYPES[kind]
+            )
+
+    return problems
+
+
+def check_report(details, filenames):
+    """Every problem the report would run into, before the files are sent.
+
+    Returns a list of problems (upload_rules.problem), empty if all is well.
+    create_report() runs the same checks.
+    """
+
+    problems = _problems(details, filenames)
+
+    if not problems:
+        taken = queries.find_taken(
+            details["report_name"],
+            make_filename(
+                details["uav_id"],
+                details["inspection_datetime"],
+                details["safe_clearance"],
+            ),
+        )
+        if taken:
+            problems.append(_duplicate(taken))
+
+    return problems
+
+
+def _duplicate(taken):
+    if taken == "report_name":
+        return upload_rules.problem(
+            "report_name", "A report with this name already exists."
+        )
+    return upload_rules.problem(
+        "inspection_datetime",
+        "A report for this UAV ID, inspection date/time and safe clearance "
+        "distance already exists.",
+    )
+
+
 def create_report(
     report_name,
     drone_model,
@@ -77,31 +161,27 @@ def create_report(
     safe_clearance,
     video,
     srt,
+    video_name="video.mp4",
+    srt_name="video.srt",
 ):
     """Register a report and hand its files to Airflow. Returns the report ID.
 
-    video and srt are binary file objects.
+    video and srt are binary file objects, or None; video_name and srt_name
+    the names they were uploaded with.
     Raises ValidationError or DuplicateReportError.
     """
 
-    validation.check_report_name(report_name)
-
-    if video is None:
-        raise ValidationError("Please upload an MP4 file.")
-
-    if srt is None:
-        raise ValidationError("Please upload an SRT file.")
-
-    if not uav_id or not uav_id.strip():
-        raise ValidationError("Please enter a UAV ID.")
-
-    if safe_clearance is None:
-        raise ValidationError("Please enter the Safe Clearance Distance.")
-
-    if inspection_dt is None:
-        raise ValidationError("Please select an inspection date/time.")
-
-    validation.check_drone_model(INSPECTION_TYPE, drone_model)
+    details = {
+        "report_name": report_name,
+        "drone_model": drone_model,
+        "uav_id": uav_id,
+        "inspection_datetime": inspection_dt,
+        "safe_clearance": safe_clearance,
+    }
+    upload_rules.raise_first(_problems(details, {
+        "video": video_name if video is not None else None,
+        "srt": srt_name if srt is not None else None,
+    }))
 
     storage.ensure_room(
         config.INPUT_DIR,
@@ -120,14 +200,9 @@ def create_report(
         input_path=str(config.INPUT_DIR / filename),
     )
 
-    if taken == "report_name":
-        raise DuplicateReportError("A report with this name already exists.")
-
-    if taken == "filename":
-        raise DuplicateReportError(
-            "A report for this UAV ID, inspection date/time and safe clearance "
-            "distance already exists."
-        )
+    if taken:
+        duplicate = _duplicate(taken)
+        raise DuplicateReportError(duplicate["detail"], duplicate["field"])
 
     try:
         storage.save_input_files(filename, video, srt)

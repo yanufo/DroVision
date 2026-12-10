@@ -9,12 +9,14 @@ from starlette.background import BackgroundTask
 
 from backend import solar_service
 from backend.api.schemas import (
+    CheckResult,
     CreatedReport,
     DatasetFiles,
     NewSolarReport,
     Order,
     ReportStatus,
     SolarArchiveRequest,
+    SolarCheck,
     SolarFiles,
     SolarReport,
     SolarStatus,
@@ -74,6 +76,23 @@ def list_reports(
 def create_report(report: NewSolarReport):
     """Step 1 of 3: reserve the report name. The status is `Uploading`."""
     return {"id": solar_service.create_report(**report.model_dump())}
+
+
+@router.post("/check", response_model=CheckResult, responses=errors(404, 409))
+def check_report(check: SolarCheck):
+    """Step 0: everything that would go wrong, before any file is sent.
+
+    Send the form as it stands and the names and sizes of the files about to
+    be uploaded. Every problem comes back, each with the field or dataset it
+    is about; none means the report can be created, uploaded and submitted.
+    The same rules apply again on upload and on submit.
+    """
+    details = check.model_dump(exclude={"files", "report_id"})
+    files = {
+        dataset: {item.name: item.size for item in items}
+        for dataset, items in check.files.items()
+    }
+    return {"problems": solar_service.check_report(details, files, check.report_id)}
 
 
 # Must come before /{report_id}
@@ -152,7 +171,7 @@ def upload_files(
     dataset: Dataset,
     files: Annotated[
         list[UploadFile],
-        File(description="JPEG images, or .bin and .xml files for DrN-25 thermal IR; at most 1000 per request"),
+        File(description="JPEG images; at most 1000 per request"),
     ],
 ):
     """Step 2 of 3: send the images, in as many requests as you like.
@@ -165,8 +184,7 @@ def upload_files(
     - `thermal_eo`: EO images of the thermal mission
     - `thermal_ir`: IR images of the thermal mission
 
-    All datasets take `.jpg`/`.jpeg` files, except `thermal_ir` of a DrN-25
-    report: `.bin` files, each with an `.xml` file of the same name.
+    All datasets take `.jpg`/`.jpeg` files.
     A dataset may hold at most `storage.solar_max_folder_gb` (2 GB) in total.
     """
     count = solar_service.add_files(

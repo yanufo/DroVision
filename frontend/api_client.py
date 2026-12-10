@@ -19,11 +19,13 @@ _client = httpx.Client(
 
 
 class ApiError(Exception):
-    """The message can be shown to the user."""
+    """The message can be shown to the user. field is the form field or
+    dataset it is about, if the server said."""
 
-    def __init__(self, message, code=None):
+    def __init__(self, message, code=None, field=None):
         super().__init__(message)
         self.code = code
+        self.field = field
 
 
 def _request(method, path, **kwargs):
@@ -37,7 +39,7 @@ def _request(method, path, **kwargs):
 
     try:
         body = response.json()
-        raise ApiError(body["detail"], body["code"])
+        raise ApiError(body["detail"], body["code"], body.get("field"))
     except (ValueError, KeyError, TypeError):
         raise ApiError(f"Unexpected server error (HTTP {response.status_code}).") from None
 
@@ -71,7 +73,15 @@ def get_drone_models(inspection_type):
 
 
 def get_upload_limits():
-    """Return {"solar_max_folder_size": bytes}."""
+    """Return the settings of the upload forms.
+
+    {"solar_max_folder_size": bytes,
+     "solar_file_types": {drone model: {dataset: [".jpg", ...]}},
+     "row_file_types": {"video": [".mp4"], "srt": [".srt"]},
+     "report_name_pattern": regular expression}
+    For file pickers and hints only: whether an upload is acceptable is the
+    check_*_report() functions' to say.
+    """
     return _request("GET", "/upload-limits").json()
 
 
@@ -102,6 +112,19 @@ def get_row_report(report_id):
 def get_row_statuses(report_ids):
     """Return {report id: status}."""
     return _get_statuses(ROW, report_ids)
+
+
+def check_row_report(details, video=None, srt=None):
+    """Return the problems the report would run into: [{code, field, detail}].
+
+    details: report_name, drone_model, uav_id, inspection_datetime (ISO
+    text), safe_clearance, any of them empty. video and srt: (name, size).
+    """
+    body = {key: value for key, value in details.items() if value is not None}
+    for kind, item in (("video", video), ("srt", srt)):
+        if item is not None:
+            body[kind] = {"name": item[0], "size": item[1]}
+    return _request("POST", f"{ROW}/check", json=body).json()["problems"]
 
 
 def create_row_report(
@@ -165,6 +188,24 @@ def get_solar_report(report_id):
 def get_solar_statuses(report_ids):
     """Return {report id: status}."""
     return _get_statuses(SOLAR, report_ids)
+
+
+def check_solar_report(details, files, report_id=None):
+    """Return the problems the report would run into: [{code, field, detail}].
+
+    details: report_name, drone_model, inspection_site, uav_id,
+    inspection_datetime (ISO text), any of them empty.
+    files: {dataset: [(name, size)]} about to be uploaded. report_id: a
+    Failed report being retried; its datasets left out of files keep theirs.
+    """
+    body = {key: value for key, value in details.items() if value is not None}
+    body["files"] = {
+        dataset: [{"name": name, "size": size} for name, size in items]
+        for dataset, items in files.items()
+    }
+    if report_id is not None:
+        body["report_id"] = report_id
+    return _request("POST", f"{SOLAR}/check", json=body).json()["problems"]
 
 
 def create_solar_report(**parameters):

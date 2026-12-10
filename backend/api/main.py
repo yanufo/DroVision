@@ -51,16 +51,18 @@ app = FastAPI(
 )
 
 
-def error_response(status_code, code, detail):
-    return JSONResponse(
-        status_code=status_code,
-        content={"code": code, "detail": detail},
-    )
+def error_response(status_code, code, detail, field=None):
+    content = {"code": code, "detail": detail}
+    if field is not None:
+        content["field"] = field
+    return JSONResponse(status_code=status_code, content=content)
 
 
 @app.exception_handler(errors.ReportError)
 def handle_report_error(request, error):
-    return error_response(STATUS_CODES[type(error)], error.code, str(error))
+    return error_response(
+        STATUS_CODES[type(error)], error.code, str(error), error.field
+    )
 
 
 @app.exception_handler(RequestValidationError)

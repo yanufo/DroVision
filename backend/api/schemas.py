@@ -21,6 +21,11 @@ def text(max_length):
 class ErrorResponse(BaseModel):
     code: str = Field(description="Stable identifier for programs.")
     detail: str = Field(description="Message that can be shown to the user.")
+    field: str | None = Field(
+        default=None,
+        description="The request field or dataset the error is about, if any. "
+        "Left out otherwise.",
+    )
 
     model_config = ConfigDict(json_schema_extra={
         "example": {"code": "not_found", "detail": "Report not found."},
@@ -123,14 +128,91 @@ class SubmitRequest(BaseModel):
     )
 
 
+# ==================================================
+# CHECKS BEFORE UPLOADING
+# ==================================================
+
+class Problem(BaseModel):
+    code: str = Field(description="Stable identifier for programs.")
+    field: str | None = Field(
+        description="The request field or dataset the problem is about, e.g. "
+        "`report_name` or `thermal_ir`.",
+    )
+    detail: str = Field(description="Message that can be shown to the user.")
+
+
+class CheckResult(BaseModel):
+    problems: list[Problem] = Field(description="Empty if the report can be sent.")
+
+
+class FileInfo(BaseModel):
+    name: str = Field(description="File name without folders.")
+    size: int = Field(ge=0, description="Bytes.")
+
+
+class SolarCheck(BaseModel):
+    """The form as it stands: every field may still be empty."""
+    report_name: str = ""
+    drone_model: str = ""
+    inspection_site: str = ""
+    uav_id: str = ""
+    inspection_datetime: NaiveDatetime | None = None
+    files: dict[Literal["mapping", "thermal_eo", "thermal_ir"], list[FileInfo]] = Field(
+        default={},
+        description="The files about to be sent, per dataset.",
+    )
+    report_id: int | None = Field(
+        default=None,
+        description="A `Failed` report about to be retried. Its datasets left "
+        "out of `files` keep their uploaded files, which are checked instead.",
+    )
+
+    model_config = ConfigDict(str_strip_whitespace=True, json_schema_extra={"example": {
+        "report_name": "20261126_meiji",
+        "drone_model": "DJI M4TD",
+        "inspection_site": "Meiji Solar Farm",
+        "uav_id": "15001",
+        "inspection_datetime": "2026-11-26T12:00:00",
+        "files": {
+            "mapping": [{"name": "DJI_0001.JPG", "size": 12000000}],
+            "thermal_eo": [{"name": "DJI_0002_V.JPG", "size": 9000000}],
+            "thermal_ir": [{"name": "DJI_0002_T.JPG", "size": 1500000}],
+        },
+    }})
+
+
+class RowCheck(BaseModel):
+    """The form as it stands: every field may still be empty."""
+    report_name: str = ""
+    drone_model: str = ""
+    uav_id: str = ""
+    inspection_datetime: NaiveDatetime | None = None
+    safe_clearance: int | None = Field(default=None, description="Metres.")
+    video: FileInfo | None = None
+    srt: FileInfo | None = None
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+
 def errors(*status_codes):
     """The responses argument of an endpoint, for the documentation."""
     return {code: {"model": ErrorResponse} for code in status_codes}
 
 
 class UploadLimits(BaseModel):
+    """What a form needs to set up its inputs. The checks themselves are
+    the /check endpoints'."""
     solar_max_folder_size: int = Field(
         description="Bytes a Solar dataset may hold in total.",
+    )
+    solar_file_types: dict[str, dict[str, list[str]]] = Field(
+        description="Drone model -> dataset -> accepted extensions, e.g. `.jpg`.",
+    )
+    row_file_types: dict[str, list[str]] = Field(
+        description="`video` and `srt` -> accepted extensions.",
+    )
+    report_name_pattern: str = Field(
+        description="Regular expression a report name must match in full.",
     )
 
 

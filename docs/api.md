@@ -13,10 +13,10 @@ There is **no authentication**, so the API is only published on the local machin
 - To filter by several values, repeat the parameter: `?status=Queued&status=Processing`.
 - Lists are not paginated.
 
-Every error has the same form. `code` is stable; `detail` can be shown to users.
+Every error has the same form. `code` is stable; `detail` can be shown to users. `field`, when present, names the request field or dataset the error is about (`report_name`, `thermal_ir`, ...), so a UI can show it next to that input.
 
 ```json
-{"code": "duplicate_report", "detail": "A report with this name already exists."}
+{"code": "duplicate_report", "detail": "A report with this name already exists.", "field": "report_name"}
 ```
 
 | HTTP | `code` | Meaning |
@@ -36,11 +36,79 @@ Every error has the same form. `code` is stable; `detail` can be shown to users.
 | `Completed` | The report can be opened |
 | `Failed` | `error_message` says what probably went wrong and what to do, and can be shown to users. Solar reports can be submitted again |
 
+## Building a client
+
+The API decides; a client only shows. Any UI (the Streamlit app is a prototype) needs only these requests, and none of the rules:
+
+1. **Set up the form** with `GET /drone-models` and `GET /upload-limits` (file types for the pickers, size limit, report name pattern for a hint).
+2. **Check before sending anything:** `POST /solar/reports/check` or `POST /row/reports/check` with the form as it stands and the names and sizes of the chosen files. Show each problem next to its `field`. Call it as often as you like, for example whenever a folder is chosen.
+3. **Send** only when the check returns no problems: Solar step 1 to 3 below, or the one Right-of-Way request. The same rules run again there, so a client that skips the check gets the same messages, just later.
+4. **Follow the status** with `GET .../statuses?ids=`, and `GET /notifications`.
+
+`GET /storage` estimates whether the disk has room; it is a warning the user may override, not a check.
+
 ## Drone models
 
-`GET /drone-models?inspection_type=row` returns the models that may be chosen, for example `["DrN-25"]`. For `solar`: `["DJI M4T", "DJI M4TD", "DrN-25"]`. Any other `drone_model` is refused with `400`.
+`GET /drone-models?inspection_type=row` returns the models that may be chosen, for example `["DrN-25"]`. For `solar`: `["DJI M4T", "DJI M4TD"]` (DrN-25 is not supported for Solar yet). Any other `drone_model` is refused with `400`.
+
+## Upload settings: `GET /upload-limits`
+
+```json
+{
+  "solar_max_folder_size": 2147483648,
+  "solar_file_types": {
+    "DJI M4T": {"mapping": [".jpg", ".jpeg"], "thermal_eo": [".jpg", ".jpeg"], "thermal_ir": [".jpg", ".jpeg"]},
+    "DJI M4TD": {"mapping": [".jpg", ".jpeg"], "thermal_eo": [".jpg", ".jpeg"], "thermal_ir": [".jpg", ".jpeg"]}
+  },
+  "row_file_types": {"video": [".mp4"], "srt": [".srt"]},
+  "report_name_pattern": "[A-Za-z0-9][A-Za-z0-9_-]{0,99}"
+}
+```
+
+For file pickers and hints only. Whether files are acceptable is the check endpoints' to say. The rules are in `backend/upload_rules.py`.
 
 ## Solar
+
+Order: check → create → upload in batches → submit. If an upload or the submit fails, discard the report (`DELETE ...?unsubmitted_only=true`) to free its name; after `502` on submit, the images are kept and the report can be retried instead.
+
+### 0. Check: `POST /solar/reports/check`
+
+```bash
+curl -X POST localhost:8000/api/v1/solar/reports/check -H 'Content-Type: application/json' -d '{
+  "report_name": "20261126_meiji",
+  "drone_model": "DJI M4TD",
+  "inspection_site": "Meiji Solar Farm",
+  "uav_id": "15001",
+  "inspection_datetime": "2026-11-26T12:00:00",
+  "files": {
+    "mapping":    [{"name": "DJI_0001.JPG", "size": 12000000}],
+    "thermal_eo": [{"name": "DJI_0003_V.JPG", "size": 9000000}],
+    "thermal_ir": [{"name": "DJI_0004_T.JPG", "size": 1500000}]
+  }
+}'
+```
+
+`200 {"problems": [...]}`, empty when the report can be created, uploaded and submitted:
+
+```json
+{"problems": [{
+  "code": "invalid_request",
+  "field": "thermal_ir",
+  "detail": "1 thermal EO and IR image(s) do not have the same capture number, such as DJI_0003_V.JPG / DJI_0004_T.JPG. Is an image missing from one of the folders?"
+}]}
+```
+
+Every field may be empty or left out; each missing one is a problem. Nothing is saved. It checks:
+
+| `field` | Rule |
+|---|---|
+| `report_name` | Letters, digits, `_` and `-`, starting with a letter or digit, at most 100 characters; not taken by another Solar report or folder |
+| `drone_model` | One of `GET /drone-models?inspection_type=solar` |
+| `inspection_site`, `uav_id`, `inspection_datetime` | Filled in |
+| each dataset | Has files; plain file names (no folders, not hidden, at most 200 bytes); only the dataset's file types for the drone; at most `solar_max_folder_size` in total; no two names that differ only in case or JPEG extension |
+| `thermal_ir` | As many IR images as EO images, and EO and IR images in name order have the same capture number (`_0003_V` and `_0003_T`) |
+
+For a `Failed` report about to be retried, add `"report_id": 1`. Datasets left out of `files` keep their uploaded files, which are checked instead; a dataset sent with `[]` is one the user is replacing but has not chosen yet. `409` if the report is not `Failed`.
 
 ### 1. Create: `POST /solar/reports`
 
@@ -67,7 +135,8 @@ curl -F files=@DJI_0001.JPG -F files=@DJI_0002.JPG \
 
 `200 {"file_count": 2}`, the number of images now in the dataset.
 
-- JPEG (`.jpg`, `.jpeg`). For a DrN-25 report, `thermal_ir` takes `.bin` files instead, each with an `.xml` file of the same name; unpaired files are refused at submit. At most 1000 files per request.
+- The file types of `GET /upload-limits`: JPEG (`.jpg`, `.jpeg`). At most 1000 files per request.
+- Only the rules about single files apply here. Submit checks the datasets as a whole (duplicates, EO/IR pairs).
 - A dataset may hold at most 2 GB in total (`storage.solar_max_folder_gb` in `config.yml`; `GET /upload-limits` returns it in bytes as `{"solar_max_folder_size": 2147483648}`). A request that would go over it is refused with `400` and nothing of it is saved. Small batches are easier to retry.
 - Names are kept and must be unique within a dataset. Sending a name again replaces the file, so a failed request can be repeated.
 
@@ -78,7 +147,7 @@ curl -X POST localhost:8000/api/v1/solar/reports/1/submit -H 'Content-Type: appl
      -d '{"expected_files": {"mapping": 2, "thermal_eo": 1, "thermal_ir": 1}}'
 ```
 
-`202` with the report. `400` if the counts differ from what arrived. Nothing is processed before this request.
+`202` with the report. `400` with the first problem `/check` would report for the files on the server (with its `field`), or if the counts differ from what arrived. Nothing is processed before this request.
 
 After `502` the images are kept and the status is `Failed`. To retry any `Failed` report, submit again; the body may then be `{}`.
 
@@ -122,6 +191,24 @@ While the status is `Failed`, the information and images can be changed, then su
 `sort`: `created` (default), `report_name`, `inspection_site`, `drone_model`, `uav_id`, `inspection_datetime`, `status`. `order`: `desc` (default), `asc`.
 
 ## Right-of-Way
+
+Order: check → create.
+
+### Check: `POST /row/reports/check`
+
+```bash
+curl -X POST localhost:8000/api/v1/row/reports/check -H 'Content-Type: application/json' -d '{
+  "report_name": "line_north",
+  "drone_model": "DrN-25",
+  "uav_id": "15001",
+  "inspection_datetime": "2026-01-02T03:04:05",
+  "safe_clearance": 15,
+  "video": {"name": "flight.mp4", "size": 1800000000},
+  "srt": {"name": "flight.srt", "size": 40000}
+}'
+```
+
+`200 {"problems": [...]}` as for Solar. Every field may be empty or left out. It checks what creating checks, before the video is sent: the report name (format, and not taken), the drone model, a UAV ID of 1 to 9 digits, a safe clearance of 0 to 200, the date/time, an `.mp4` and an `.srt` file, and that no report has the same UAV, time and clearance (`field`: `inspection_datetime`).
 
 ### Create: `POST /row/reports`
 

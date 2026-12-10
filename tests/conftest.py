@@ -6,7 +6,7 @@ from database import reference_queries
 # The same as database/migrations/001_initial_schema.sql
 DRONE_MODELS = {
     "row": ["DrN-25"],
-    "solar": ["DJI M4T", "DJI M4TD", "DrN-25"],
+    "solar": ["DJI M4T", "DJI M4TD"],
 }
 
 @pytest.fixture(autouse=True)

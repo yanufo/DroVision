@@ -1,4 +1,10 @@
-from collections import Counter
+"""The form for a new Solar report, and for retrying a Failed one.
+
+It decides nothing about the files: the server says which types each folder
+takes (upload_limits) and what is wrong (POST /solar/reports/check). The form
+shows the answers. See docs/api.md, "Solar", for the order of the requests.
+"""
+
 from datetime import datetime
 from pathlib import PurePosixPath
 
@@ -13,13 +19,15 @@ from frontend.components.storage_check import (
     format_size,
     storage_notice,
 )
-
-JPEG_TYPES = ["jpg", "jpeg"]
-
-# DrN-25 thermal IR images are raw .bin files, each with an .xml file of the
-# same name.
-RAW_IR_TYPES = ["bin", "xml"]
-RAW_IR_DRONES = {"DrN-25"}
+from frontend.components.upload_check import (
+    check_failed,
+    check_solar,
+    picker_types,
+    problems_for,
+    show_problems,
+    types_text,
+    upload_limits,
+)
 
 DATASETS = {
     "mapping": "Mapping mission: EO images",
@@ -60,10 +68,13 @@ UPLOADER_CSS = """
 """
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def _upload_limits():
-    """Raises ApiError. Errors are not cached."""
-    return api_client.get_upload_limits()
+def limits():
+    """The server's upload settings, or defaults that let everything through
+    if it cannot say: the checks will then report the problem."""
+    try:
+        return upload_limits()
+    except ApiError:
+        return {"solar_max_folder_size": 2 * GB, "solar_file_types": {}}
 
 
 def limit_text(limit):
@@ -71,37 +82,21 @@ def limit_text(limit):
     return f"{limit / GB:g} GB"
 
 
-def max_folder_size():
-    """Bytes a folder may hold in total. 2 GB if the server cannot say."""
-    try:
-        return _upload_limits()["solar_max_folder_size"]
-    except ApiError:
-        return 2 * GB
+def accepted_types(settings, dataset, drone_model):
+    """The extensions the server accepts for a dataset of this drone model."""
+    return settings["solar_file_types"].get(drone_model, {}).get(dataset, [])
 
 
-def file_types(dataset, drone_model):
-    """The file extensions a dataset accepts for the drone model."""
-    if dataset == "thermal_ir" and drone_model in RAW_IR_DRONES:
-        return RAW_IR_TYPES
-    return JPEG_TYPES
-
-
-def unpaired_file(names):
-    """The first .bin without its .xml, or .xml without its .bin, or None."""
-    stems = {"bin": set(), "xml": set()}
-
-    for name in names:
-        path = PurePosixPath(name)
-        suffix = path.suffix.lower().lstrip(".")
-        if suffix in stems:
-            stems[suffix].add(path.stem)
-
-    for suffix, other in (("bin", "xml"), ("xml", "bin")):
-        missing = sorted(stems[suffix] - stems[other])
-        if missing:
-            return f"{missing[0]}.{suffix} has no {missing[0]}.{other}"
-
-    return None
+def all_types(settings):
+    """Every extension any Solar folder accepts. The picker offers these, and
+    the check explains files of the wrong kind for the chosen drone, which
+    Streamlit would otherwise drop without a word."""
+    return picker_types(
+        t
+        for datasets in settings["solar_file_types"].values()
+        for types in datasets.values()
+        for t in types
+    ) or None
 
 
 def plain_name(upload):
@@ -118,90 +113,62 @@ def folder_names(uploads):
     return sorted(name for name in names if name)
 
 
-def folder_uploader(dataset, label, fk, types, limit):
+def manifest(uploads):
+    """[(name, size)] of a folder's files, as the check expects them."""
+    return [(plain_name(upload), upload.size) for upload in uploads]
+
+
+def folder_uploader(dataset, label, fk, settings, drone_model):
     """A folder picker that shows a one-line summary instead of every file.
 
-    The accepted types are part of the key, so that changing them (another
-    drone model) empties the picker.
+    Returns (uploads, slot): slot is where the summary goes once the server
+    has checked the folder, or None if no folder was chosen.
     """
 
     clears = st.session_state.setdefault("solar_folder_clears", {})
     clear_id = f"{dataset}_{fk}"
-    key = f"solar_{dataset}_{'_'.join(types)}_{fk}_{clears.get(clear_id, 0)}"
+    key = f"solar_{dataset}_{fk}_{clears.get(clear_id, 0)}"
 
     uploads = st.file_uploader(
         label,
-        type=types,
+        type=all_types(settings),
         accept_multiple_files="directory",
         key=key,
     )
 
+    accepted = accepted_types(settings, dataset, drone_model)
     st.caption(
         "Drag and drop a folder, or click Upload folder. "
-        f"Max {limit_text(limit)} per folder · "
-        f"{', '.join(t.upper() for t in types)}"
+        f"Max {limit_text(settings['solar_max_folder_size'])} per folder"
+        + (f" · {types_text(accepted)}" if accepted else "")
     )
 
-    if uploads:
-        folders = ", ".join(folder_names(uploads)) or "selected folder"
-        total = sum(upload.size for upload in uploads)
-        summary, clear = st.columns([5, 1], vertical_alignment="center")
-        kind = "images" if types == JPEG_TYPES else "files"
-        line = f"📁 {folders} · {len(uploads)} {kind} · {format_size(total)}"
-        if total > limit:
-            summary.error(f"{line} · over the {limit_text(limit)} limit")
-        else:
-            summary.text(line)
-        # A new key empties the uploader. A callback, because st.rerun()
-        # would close the dialog.
-        clear.button(
-            "Clear",
-            key=f"clear_{key}",
-            use_container_width=True,
-            on_click=clears.__setitem__,
-            args=(clear_id, clears.get(clear_id, 0) + 1),
-        )
+    if not uploads:
+        return uploads, None
 
-    return uploads
+    summary, clear = st.columns([5, 1], vertical_alignment="center")
+    # A new key empties the uploader. A callback, because st.rerun()
+    # would close the dialog.
+    clear.button(
+        "Clear",
+        key=f"clear_{key}",
+        use_container_width=True,
+        on_click=clears.__setitem__,
+        args=(clear_id, clears.get(clear_id, 0) + 1),
+    )
+    return uploads, summary.empty()
 
 
-def find_problem(parameters, datasets, limit):
-    """Return a message if the form is incomplete, else None.
+def show_summary(slot, uploads, problems):
+    """📁 folder · 12 files · 30 MB, in red with the server's word if it is wrong."""
+    folders = ", ".join(folder_names(uploads)) or "selected folder"
+    total = sum(upload.size for upload in uploads)
+    line = f"📁 {folders} · {len(uploads)} files · {format_size(total)}"
 
-    datasets holds the datasets that need new images; limit is the most
-    bytes one may hold.
-    """
-
-    for dataset, uploads in datasets.items():
-
-        if not uploads:
-            return f"Please choose a folder for '{DATASETS[dataset]}'."
-
-        counts = Counter(plain_name(upload) for upload in uploads)
-        repeated = [name for name, count in counts.items() if count > 1]
-
-        if repeated:
-            return (
-                f"'{DATASETS[dataset]}' contains several files called "
-                f"{repeated[0]}. File names must be unique."
-            )
-
-        total = sum(upload.size for upload in uploads)
-        if total > limit:
-            return (
-                f"'{DATASETS[dataset]}' is {format_size(total)}. A folder may "
-                f"be at most {limit_text(limit)}."
-            )
-
-        if file_types(dataset, parameters["drone_model"]) == RAW_IR_TYPES:
-            problem = unpaired_file(plain_name(upload) for upload in uploads)
-            if problem:
-                return f"'{DATASETS[dataset]}': {problem}."
-
-    if not all(parameters.values()):
-        return "Please fill in all inspection information."
-
-    return None
+    if problems:
+        slot.error(f"{line}\n\n" + "\n\n".join(problems))
+    else:
+        slot.text(line)
 
 
 def upload_datasets(report_id, datasets):
@@ -220,7 +187,7 @@ def upload_datasets(report_id, datasets):
                 [(plain_name(upload), upload) for upload in batch],
             )
             sent += len(batch)
-            progress.progress(sent / total, f"Uploaded {sent} of {total} images")
+            progress.progress(sent / total, f"Uploaded {sent} of {total} files")
 
 
 def send_report(parameters, datasets):
@@ -298,7 +265,7 @@ def uploaded_dataset(dataset, label, summary, replaced, fk):
     st.markdown(label)
     line, replace = st.columns([5, 1], vertical_alignment="center")
     line.text(
-        f"📁 {summary['file_count']} images · "
+        f"📁 {summary['file_count']} files · "
         f"{format_size(summary['total_size'])} · uploaded"
     )
     replace.button(
@@ -340,40 +307,43 @@ def solar_form(report=None):
     st.write("### Inspection Images")
 
     st.markdown(UPLOADER_CSS, unsafe_allow_html=True)
-    limit = max_folder_size()
+    settings = limits()
 
     initial = report or {}
 
-    # Before the folders: the drone decides the thermal IR file types.
+    # Before the folders: their captions name the drone's file types.
     drone_model = drone_model_select(
         "solar",
         key=f"solar_drone_{fk}",
         default=initial.get("drone_model"),
     )
 
-    # The datasets that need new images, {dataset: uploads or None}
+    # The datasets that get new files, {dataset: uploads or None}, and where
+    # each one's summary goes.
     datasets = {}
+    slots = {}
 
     with st.container(key="solar_folders"):
         for dataset, label in DATASETS.items():
 
-            types = file_types(dataset, drone_model)
+            if dataset == "thermal_eo":
+                st.info(
+                    "**Thermal mission:** EO and IR images must come in "
+                    "pairs: one EO image for each IR image, taken at the same "
+                    "moment with the same field of view (FOV)."
+                )
 
-            if not retry:
-                datasets[dataset] = folder_uploader(dataset, label, fk, types, limit)
+            if retry and uploaded[dataset]["file_count"] and dataset not in replaced:
+                uploaded_dataset(dataset, label, uploaded[dataset], replaced, fk)
                 continue
 
-            summary = uploaded[dataset]
+            datasets[dataset], slots[dataset] = folder_uploader(
+                dataset, label, fk, settings, drone_model
+            )
 
-            if summary["file_count"] and dataset not in replaced:
-                uploaded_dataset(dataset, label, summary, replaced, fk)
-                continue
-
-            datasets[dataset] = folder_uploader(dataset, label, fk, types, limit)
-
-            if summary["file_count"]:
+            if retry and uploaded[dataset]["file_count"]:
                 st.button(
-                    f"Keep the {summary['file_count']} uploaded images",
+                    f"Keep the {uploaded[dataset]['file_count']} uploaded files",
                     key=f"keep_{dataset}_{fk}",
                     on_click=replaced.discard,
                     args=(dataset,),
@@ -418,6 +388,28 @@ def solar_form(report=None):
             key=f"solar_dt_{fk}",
         )
 
+    parameters = {
+        "report_name": report_name.strip(),
+        "drone_model": drone_model,
+        "inspection_site": inspection_site.strip(),
+        "uav_id": uav_id.strip(),
+        "inspection_datetime": inspection_dt and inspection_dt.isoformat(),
+    }
+
+    # Ask the server about the form as it stands. Every dataset with a picker
+    # is sent, empty or not; datasets of a retry that keep their files are
+    # left out, and the server checks those itself.
+    chosen = {dataset: manifest(uploads or []) for dataset, uploads in datasets.items()}
+    try:
+        problems = check_solar(parameters, chosen, report["id"] if retry else None)
+    except ApiError as error:
+        check_failed(error)
+        problems = None
+
+    for dataset, slot in slots.items():
+        if slot is not None:
+            show_summary(slot, datasets[dataset], problems_for(problems or [], dataset))
+
     st.divider()
 
     col1, col2 = st.columns(2)
@@ -447,21 +439,11 @@ def solar_form(report=None):
             type="primary",
         )
 
-    if not start:
+    if not start or problems is None:
         return
 
-    parameters = {
-        "report_name": report_name.strip(),
-        "drone_model": drone_model,
-        "inspection_site": inspection_site.strip(),
-        "uav_id": uav_id.strip(),
-        "inspection_datetime": inspection_dt and inspection_dt.isoformat(),
-    }
-
-    problem = find_problem(parameters, datasets, limit)
-
-    if problem:
-        st.error(problem)
+    if problems:
+        show_problems(problems)
         return
 
     if not enough_space:
@@ -479,11 +461,13 @@ def solar_form(report=None):
         )
         return
 
+    new_files = {dataset: uploads for dataset, uploads in datasets.items() if uploads}
+
     try:
         if retry:
-            resend_report(report["id"], parameters, datasets, uploaded)
+            resend_report(report["id"], parameters, new_files, uploaded)
         else:
-            send_report(parameters, datasets)
+            send_report(parameters, new_files)
     except ApiError as error:
         st.error(str(error))
         return

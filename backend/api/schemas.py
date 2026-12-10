@@ -143,6 +143,15 @@ class Problem(BaseModel):
 
 class CheckResult(BaseModel):
     problems: list[Problem] = Field(description="Empty if the report can be sent.")
+    warnings: list[Problem] = Field(
+        default=[],
+        description="Advice the user may override, e.g. Solar folders taken in "
+        "different places. Never stops a report.",
+    )
+
+
+Latitude = Annotated[float, Field(ge=-90, le=90)]
+Longitude = Annotated[float, Field(ge=-180, le=180)]
 
 
 class FileInfo(BaseModel):
@@ -165,6 +174,15 @@ class SolarCheck(BaseModel):
         default=None,
         description="A `Failed` report about to be retried. Its datasets left "
         "out of `files` keep their uploaded files, which are checked instead.",
+    )
+    locations: dict[
+        Literal["mapping", "thermal_eo", "thermal_ir"],
+        list[tuple[Latitude, Longitude] | None],
+    ] = Field(
+        default={},
+        description="Optional. The GPS position [latitude, longitude] of each "
+        "image about to be sent, per dataset, null for an image without one. "
+        "Gives `warnings` if the datasets were taken in different places.",
     )
 
     model_config = ConfigDict(str_strip_whitespace=True, json_schema_extra={"example": {

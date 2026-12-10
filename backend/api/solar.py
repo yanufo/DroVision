@@ -86,13 +86,23 @@ def check_report(check: SolarCheck):
     be uploaded. Every problem comes back, each with the field or dataset it
     is about; none means the report can be created, uploaded and submitted.
     The same rules apply again on upload and on submit.
+
+    With `locations`, the GPS positions of the images, `warnings` says if
+    the datasets were taken in different places. For a retry, the datasets
+    that keep their uploaded images are compared too. Warnings never stop a
+    report.
     """
-    details = check.model_dump(exclude={"files", "report_id"})
+    details = check.model_dump(exclude={"files", "report_id", "locations"})
     files = {
         dataset: {item.name: item.size for item in items}
         for dataset, items in check.files.items()
     }
-    return {"problems": solar_service.check_report(details, files, check.report_id)}
+    return {
+        "problems": solar_service.check_report(details, files, check.report_id),
+        "warnings": solar_service.location_warnings(
+            check.locations, check.report_id, sent=check.files.keys()
+        ),
+    }
 
 
 # Must come before /{report_id}

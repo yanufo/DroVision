@@ -60,6 +60,20 @@ def storage_notice(inspection_type, sizes, key):
     return st.checkbox("Continue anyway", key=key, help=HELP)
 
 
+def storage_text(inspection_type, sizes):
+    """"about 12.0 GB needed · 80.0 GB free" for a summary, or None."""
+    if not any(sizes.values()):
+        return None
+    try:
+        estimate = _estimate(inspection_type, tuple(sorted(sizes.items())))
+    except ApiError:
+        return None
+    return (
+        f"about {format_size(estimate['required'])} needed · "
+        f"{format_size(estimate['free'])} free"
+    )
+
+
 def check_storage_again(inspection_type, sizes):
     """Refresh the estimate before starting, so it is not up to 10 s old."""
     _estimate.clear()

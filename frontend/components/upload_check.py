@@ -38,10 +38,18 @@ def _check(inspection_type, body):
     return api_client.check_row_report(**request)
 
 
-def check_solar(details, files, report_id=None):
-    """Problems of a Solar form, as the server sees them. Raises ApiError."""
+def check_solar(details, files, report_id=None, locations=None):
+    """{"problems", "warnings"} of a Solar form, as the server sees them.
+
+    Raises ApiError.
+    """
     return _check("solar", json.dumps(
-        {"details": details, "files": files, "report_id": report_id},
+        {
+            "details": details,
+            "files": files,
+            "report_id": report_id,
+            "locations": locations,
+        },
         sort_keys=True,
     ))
 
@@ -64,6 +72,21 @@ def show_problems(problems):
         st.error(problems[0]["detail"])
     elif problems:
         st.error("\n".join(f"- {p['detail']}" for p in problems))
+
+
+def show_warnings(warnings, key):
+    """Warnings in one box, and a box to tick to go ahead anyway.
+
+    Returns True if there are none or the box is ticked.
+    """
+    if not warnings:
+        return True
+    st.warning(
+        "\n".join(f"- {w['detail']}" for w in warnings)
+        if len(warnings) > 1 else warnings[0]["detail"],
+        icon="⚠️",
+    )
+    return st.checkbox("Continue anyway", key=key)
 
 
 def check_failed(error: ApiError):

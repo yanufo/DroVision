@@ -190,13 +190,15 @@ def get_solar_statuses(report_ids):
     return _get_statuses(SOLAR, report_ids)
 
 
-def check_solar_report(details, files, report_id=None):
-    """Return the problems the report would run into: [{code, field, detail}].
+def check_solar_report(details, files, report_id=None, locations=None):
+    """Return {"problems", "warnings"}, each [{code, field, detail}].
 
+    Problems stop the report; warnings are advice the user may override.
     details: report_name, drone_model, inspection_site, uav_id,
     inspection_datetime (ISO text), any of them empty.
     files: {dataset: [(name, size)]} about to be uploaded. report_id: a
     Failed report being retried; its datasets left out of files keep theirs.
+    locations: {dataset: [(lat, lon) or None]} of the images in files.
     """
     body = {key: value for key, value in details.items() if value is not None}
     body["files"] = {
@@ -205,7 +207,10 @@ def check_solar_report(details, files, report_id=None):
     }
     if report_id is not None:
         body["report_id"] = report_id
-    return _request("POST", f"{SOLAR}/check", json=body).json()["problems"]
+    if locations:
+        body["locations"] = locations
+    result = _request("POST", f"{SOLAR}/check", json=body).json()
+    return {"problems": result["problems"], "warnings": result.get("warnings", [])}
 
 
 def create_solar_report(**parameters):

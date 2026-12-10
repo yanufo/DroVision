@@ -1,7 +1,9 @@
 """The rules uploaded files must follow. The only place they are written down.
 
-Everything here is decided from file names and sizes alone, without opening a
-file. What is inside the files is the pipeline's to check.
+Everything here is decided from file names, sizes and, on upload, the first
+bytes of each file, without opening a file itself. What is inside the images
+beyond that is the pipeline's to check. location_warnings() is advice, not a
+rule: it compares the images' GPS positions and never stops a report.
 
 The rules guarantee the folder the pipeline receives (docs/architecture.md,
 "Solar handover"):
@@ -14,9 +16,11 @@ A problem is {"code", "field", "detail"}: field is the request field or
 dataset it is about, detail the message for the user.
 """
 
+import math
 import re
 from collections import Counter
 from pathlib import PurePath
+from statistics import median
 
 from backend.errors import ValidationError
 
@@ -67,6 +71,11 @@ def all_solar_file_types(drone_models):
 
 def problem(field, detail):
     return {"code": "invalid_request", "field": field, "detail": detail}
+
+
+def warning(code, field, detail):
+    """Like a problem, but the user may go ahead anyway."""
+    return {"code": code, "field": field, "detail": detail}
 
 
 def raise_first(problems):
@@ -167,6 +176,26 @@ def file_problems(field, label, names, types, drone_model=None):
             f"but contains {len(wrong)} other file(s): {_list(wrong)}.",
         )]
 
+    return []
+
+
+# Every JPEG starts with these bytes: start of image, then a marker.
+JPEG_SIGNATURE = b"\xff\xd8\xff"
+HEAD_BYTES = len(JPEG_SIGNATURE)
+
+
+def content_problems(dataset, heads):
+    """Files named .jpg that are not JPEG images.
+
+    heads: {name: the file's first HEAD_BYTES bytes}.
+    """
+    fake = [name for name, head in heads.items() if not head.startswith(JPEG_SIGNATURE)]
+    if fake:
+        return [problem(
+            dataset,
+            f"'{SOLAR_DATASETS[dataset]}' has {len(fake)} file(s) named "
+            f"{_types_text(JPEG)} that are not JPEG images: {_list(fake)}.",
+        )]
     return []
 
 
@@ -301,3 +330,118 @@ def solar_problems(drone_model, files, limit):
             complete[dataset] = list(sizes)
 
     return problems + solar_set_problems(drone_model, complete)
+
+
+# ==================================================
+# SOLAR LOCATIONS: WARNINGS, NOT PROBLEMS
+# ==================================================
+# All three datasets should come from the same inspection area. If they do
+# not, the report may make no sense, but it can still be made: the user is
+# warned and decides. The client reads the positions from the images' EXIF
+# before sending them; nothing here opens a file.
+
+EARTH_RADIUS_M = 6_371_000
+
+# A dataset mixes locations if more than this share of its images lie
+# farther than the radius from the rest.
+STRAY_SHARE = 0.1
+
+LOCATION_ADVICE = (
+    "All folders should be from the same inspection area. Processing can "
+    "continue, but the report may not make sense."
+)
+
+
+def distance_m(a, b):
+    """Great-circle distance in metres between two (lat, lon) in degrees."""
+    lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
+    h = (
+        math.sin((lat2 - lat1) / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    )
+    return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(min(1.0, h)))
+
+
+def _distance_text(metres):
+    if metres < 1000:
+        return f"{metres:.0f} m"
+    return f"{metres / 1000:.1f} km"
+
+
+def _centre(points):
+    """The median position: a few stray images do not move it."""
+    return (median(p[0] for p in points), median(p[1] for p in points))
+
+
+def location_warnings(locations, radius_m):
+    """Warnings when the datasets were not taken over the same area.
+
+    locations: {dataset: [(lat, lon) or None for each image]}, None for an
+    image without a GPS position. A dataset left out was not looked at.
+    radius_m: how far apart images of one inspection area may be.
+    """
+
+    warnings = []
+    centres = {}
+
+    for dataset, points in locations.items():
+        if not points:
+            continue
+        label = SOLAR_DATASETS[dataset]
+        known = [tuple(p) for p in points if p is not None]
+
+        missing = len(points) - len(known)
+        if missing:
+            warnings.append(warning(
+                "location_unknown",
+                dataset,
+                f"{missing} of {len(points)} images in '{label}' have no GPS "
+                "position, so where they were taken could not be checked.",
+            ))
+
+        if not known:
+            continue
+
+        centre = centres[dataset] = _centre(known)
+        strays = [p for p in known if distance_m(p, centre) > radius_m]
+        if len(strays) > STRAY_SHARE * len(known):
+            warnings.append(warning(
+                "location_spread",
+                dataset,
+                f"'{label}' mixes locations: {len(strays)} of {len(known)} "
+                f"images were taken more than {_distance_text(radius_m)} from "
+                f"the rest of the folder. {LOCATION_ADVICE}",
+            ))
+
+    far = {
+        dataset: [
+            distance_m(centre, other)
+            for name, other in centres.items() if name != dataset
+        ]
+        for dataset, centre in centres.items()
+    }
+    odd = [
+        dataset for dataset, distances in far.items()
+        if distances and min(distances) > radius_m
+    ]
+
+    if len(odd) == 1:
+        dataset = odd[0]
+        warnings.append(warning(
+            "location_mismatch",
+            dataset,
+            f"'{SOLAR_DATASETS[dataset]}' was taken about "
+            f"{_distance_text(min(far[dataset]))} from the other folders. "
+            f"{LOCATION_ADVICE}",
+        ))
+    elif odd:
+        labels = " and ".join(f"'{SOLAR_DATASETS[d]}'" for d in odd)
+        widest = max(max(far[d]) for d in odd)
+        warnings.append(warning(
+            "location_mismatch",
+            None,
+            f"{labels} were taken in different places, up to "
+            f"{_distance_text(widest)} apart. {LOCATION_ADVICE}",
+        ))
+
+    return warnings

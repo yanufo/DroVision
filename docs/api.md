@@ -45,7 +45,7 @@ The API decides; a client only shows. Any UI (the Streamlit app is a prototype) 
 3. **Send** only when the check returns no problems: Solar step 1 to 3 below, or the one Right-of-Way request. The same rules run again there, so a client that skips the check gets the same messages, just later.
 4. **Follow the status** with `GET .../statuses?ids=`, and `GET /notifications`.
 
-`GET /storage` estimates whether the disk has room; it is a warning the user may override, not a check.
+`GET /storage` estimates whether the disk has room; it is a warning the user may override, not a check. Likewise the Solar check's `warnings` (folders taken in different places) are advice: show them and let the user go ahead.
 
 ## Drone models
 
@@ -108,6 +108,16 @@ Every field may be empty or left out; each missing one is a problem. Nothing is 
 | each dataset | Has files; plain file names (no folders, not hidden, at most 200 bytes); only the dataset's file types for the drone; at most `solar_max_folder_size` in total; no two names that differ only in case or JPEG extension |
 | `thermal_ir` | As many IR images as EO images, and EO and IR images in name order have the same capture number (`_0003_V` and `_0003_T`) |
 
+**Location warnings.** Optionally add `"locations"`: the GPS position `[latitude, longitude]` of each chosen image, per dataset, `null` for one without a position. The client reads them from the images' EXIF (DJI M4T and M4TD write them into EO and IR JPEGs alike). The result then also has `"warnings"`, same shape as problems. They never stop the report.
+
+| `code` | `field` | When |
+|---|---|---|
+| `location_mismatch` | the dataset taken elsewhere, or `null` if all three differ | A dataset's median position is more than `storage.solar_location_radius_m` (`config/config.yml`, default 1000 m) from the others |
+| `location_spread` | dataset | More than 10% of a dataset's images lie beyond that radius from the rest of it |
+| `location_unknown` | dataset | Some images have no GPS position; they are left out of the comparison |
+
+For a retry (`report_id`), the datasets left out of `files` keep their uploaded images, and the server reads their positions itself. Any other dataset left out of `locations` is not compared.
+
 For a `Failed` report about to be retried, add `"report_id": 1`. Datasets left out of `files` keep their uploaded files, which are checked instead; a dataset sent with `[]` is one the user is replacing but has not chosen yet. `409` if the report is not `Failed`.
 
 ### 1. Create: `POST /solar/reports`
@@ -136,7 +146,7 @@ curl -F files=@DJI_0001.JPG -F files=@DJI_0002.JPG \
 `200 {"file_count": 2}`, the number of images now in the dataset.
 
 - The file types of `GET /upload-limits`: JPEG (`.jpg`, `.jpeg`). At most 1000 files per request.
-- Only the rules about single files apply here. Submit checks the datasets as a whole (duplicates, EO/IR pairs).
+- Only the rules about single files apply here, including that each file really is a JPEG: its first bytes must be `FF D8 FF`, whatever its name. Submit checks the datasets as a whole (duplicates, EO/IR pairs).
 - A dataset may hold at most 2 GB in total (`storage.solar_max_folder_gb` in `config.yml`; `GET /upload-limits` returns it in bytes as `{"solar_max_folder_size": 2147483648}`). A request that would go over it is refused with `400` and nothing of it is saved. Small batches are easier to retry.
 - Names are kept and must be unique within a dataset. Sending a name again replaces the file, so a failed request can be repeated.
 

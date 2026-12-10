@@ -80,6 +80,12 @@ TEST_DB_HOST=127.0.0.1 TEST_DB_PORT=3399 TEST_DB_PASSWORD=test python -m pytest
 docker rm -fv test-mysql
 ```
 
+`tests/test_solar_handover.py` checks the [Solar handover](docs/architecture.md#solar-handover)
+against the Solar pipeline's own input checks: every upload the backend accepts
+must pass them. It imports the pipeline from a checkout at `SOLAR_PIPELINE_DIR`,
+or `../Solar` next to this repository, and is skipped without one. Run it after
+changing `backend/upload_rules.py`.
+
 ### Without the external pipelines
 
 **Solar:** `scripts/mock_airflow.py` plays Airflow and both Solar DAGs. Use the

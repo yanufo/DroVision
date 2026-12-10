@@ -10,7 +10,7 @@ from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 
 from backend import airflow, config, solar_service, upload_rules
 from backend.api.main import app
-from tests.fakes import FakeResponse, FakeSolarQueries
+from tests.fakes import FakeResponse, FakeSolarQueries, jpeg_bytes
 
 URL = "/api/v1/solar/reports"
 NAME = "20261126_meiji"
@@ -24,6 +24,9 @@ REPORT = {
 COUNTS = {"mapping": 2, "thermal_eo": 1, "thermal_ir": 1}
 
 client = TestClient(app)
+
+# A JPEG as far as the upload can tell: its first bytes.
+J = upload_rules.JPEG_SIGNATURE
 
 
 @pytest.fixture(autouse=True)
@@ -46,7 +49,7 @@ def create(**overrides):
     return client.post(URL, json={**REPORT, **overrides})
 
 
-def upload(dataset, *names, content=b"image"):
+def upload(dataset, *names, content=J + b"im"):  # 5 bytes
     return client.post(
         f"{URL}/1/datasets/{dataset}/files",
         files=[("files", (name, content)) for name in names],
@@ -203,7 +206,7 @@ def small_limit(monkeypatch):
 def test_folder_over_the_limit_is_refused(small_limit):
     create()
 
-    response = upload("mapping", "a.jpg", "b.jpg", content=b"123456")
+    response = upload("mapping", "a.jpg", "b.jpg", content=J + b"456")
 
     assert response.status_code == 400
     assert "at most" in response.json()["detail"]
@@ -213,22 +216,22 @@ def test_folder_over_the_limit_is_refused(small_limit):
 def test_folder_limit_counts_earlier_uploads(small_limit):
     create()
 
-    assert upload("mapping", "a.jpg", content=b"123456").status_code == 200
-    assert upload("mapping", "b.jpg", content=b"123456").status_code == 400
+    assert upload("mapping", "a.jpg", content=J + b"456").status_code == 200
+    assert upload("mapping", "b.jpg", content=J + b"456").status_code == 400
 
 
 def test_folder_limit_does_not_count_replaced_files(small_limit):
     create()
-    upload("mapping", "a.jpg", content=b"123456")
+    upload("mapping", "a.jpg", content=J + b"456")
 
-    assert upload("mapping", "a.jpg", content=b"1234567890").status_code == 200
+    assert upload("mapping", "a.jpg", content=J + b"4567890").status_code == 200
 
 
 def test_folder_limit_is_per_dataset(small_limit):
     create()
-    upload("mapping", "a.jpg", content=b"1234567890")
+    upload("mapping", "a.jpg", content=J + b"4567890")
 
-    assert upload("thermal_eo", "b.jpg", content=b"1234567890").status_code == 200
+    assert upload("thermal_eo", "b.jpg", content=J + b"4567890").status_code == 200
 
 
 def test_one_bad_file_rejects_the_request():
@@ -245,10 +248,10 @@ def test_unknown_dataset():
 
 def test_uploading_again_replaces_the_file():
     create()
-    upload("mapping", "a.jpg", content=b"first")
+    upload("mapping", "a.jpg", content=J + b"first")
 
-    assert upload("mapping", "a.jpg", content=b"second").json() == {"file_count": 1}
-    assert (config.SOLAR_DIR / NAME / "mapping/a.jpg").read_bytes() == b"second"
+    assert upload("mapping", "a.jpg", content=J + b"second").json() == {"file_count": 1}
+    assert (config.SOLAR_DIR / NAME / "mapping/a.jpg").read_bytes() == J + b"second"
 
 
 @pytest.mark.parametrize("counts", [{**COUNTS, "mapping": 3}, None])
@@ -609,3 +612,44 @@ def test_dataset_cannot_be_cleared_while_submitted(db, status):
 
     assert client.delete(f"{URL}/1/datasets/mapping/files").status_code == 409
     assert (config.SOLAR_DIR / NAME / "mapping/DJI_0001.JPG").exists()
+
+
+# ==================================================
+# JPEG CONTENT
+# ==================================================
+
+@pytest.mark.parametrize("content", [b"\x89PNG\r\n\x1a\n", b"just text", b""])
+def test_file_named_jpg_that_is_not_jpeg_is_refused(content):
+    create()
+
+    response = upload("thermal_ir", "DJI_0003_T.JPG", content=content)
+
+    assert response.status_code == 400
+    assert "not JPEG images: DJI_0003_T.JPG" in response.json()["detail"]
+    assert not list((config.SOLAR_DIR / NAME / "thermal/IR").iterdir())
+
+
+def test_one_fake_jpeg_rejects_the_whole_batch():
+    create()
+
+    response = client.post(f"{URL}/1/datasets/mapping/files", files=[
+        ("files", ("DJI_0001.JPG", jpeg_bytes())),
+        ("files", ("DJI_0002.JPG", b"not an image")),
+    ])
+
+    assert response.status_code == 400
+    assert not list((config.SOLAR_DIR / NAME / "mapping").iterdir())
+
+
+def test_real_jpeg_is_saved_whole():
+    create()
+    image = jpeg_bytes()
+
+    assert upload("mapping", "DJI_0001.JPG", content=image).status_code == 200
+    assert (config.SOLAR_DIR / NAME / "mapping/DJI_0001.JPG").read_bytes() == image
+
+
+def test_wrong_name_is_reported_before_content():
+    create()
+    response = upload("mapping", "notes.txt", content=b"text")
+    assert "accepts only" in response.json()["detail"]

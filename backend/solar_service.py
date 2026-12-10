@@ -9,7 +9,15 @@ from datetime import datetime, timezone
 
 import requests
 
-from backend import airflow, config, status_sync, storage, upload_rules, validation
+from backend import (
+    airflow,
+    config,
+    image_gps,
+    status_sync,
+    storage,
+    upload_rules,
+    validation,
+)
 from backend.errors import (
     DuplicateReportError,
     NotFoundError,
@@ -121,6 +129,29 @@ def check_report(details, files, report_id=None):
     return problems
 
 
+def location_warnings(locations, report_id=None, sent=()):
+    """Warnings if the datasets were taken in different places.
+
+    locations: {dataset: [(lat, lon) or None]}, read by the client from the
+    images it is about to send. report_id: a retried report; its datasets
+    not in sent (the datasets of the check's files) keep their uploaded
+    images, as in check_report(), and their positions are read here.
+    Advice only: nothing is ever refused for it.
+    """
+    locations = dict(locations)
+
+    if report_id is not None:
+        report_name = get_report(report_id)["report_name"]
+        kept = [d for d in upload_rules.SOLAR_DATASETS if d not in sent]
+        for dataset in kept:
+            locations[dataset] = [
+                image_gps.file_position(path)
+                for path in storage.solar_images(report_name, dataset)
+            ]
+
+    return upload_rules.location_warnings(locations, config.SOLAR_LOCATION_RADIUS_M)
+
+
 # ==================================================
 # CREATE AND UPLOAD
 # ==================================================
@@ -168,24 +199,29 @@ def add_files(report_id, dataset, files):
     """Save (filename, binary file object) pairs. Returns the dataset's file count.
 
     A file that was already uploaded is replaced, so clients can retry.
-    Only the rules about single files apply here. The rules about the whole
-    set (duplicates, EO/IR pairs) are checked on submit.
+    Only the rules about single files apply here, including that each one
+    really is a JPEG. The rules about the whole set (duplicates, EO/IR pairs)
+    are checked on submit.
     """
 
     report = _editable_files(report_id)
 
     incoming = {filename: storage.file_size(source) for filename, source in files}
+    heads = {filename: storage.file_head(source, upload_rules.HEAD_BYTES)
+             for filename, source in files}
 
     # Files with the same names are replaced, so their current size does not count.
     sizes = storage.solar_file_sizes(report["report_name"], dataset)
     sizes.update(incoming)
 
+    # Content only once the names are right: a.txt is wrong for its name.
     upload_rules.raise_first(
         upload_rules.solar_file_problems(dataset, report["drone_model"], incoming)
-        + upload_rules.size_problems(
-            dataset, sum(sizes.values()), config.SOLAR_MAX_FOLDER_BYTES
-        )
+        or upload_rules.content_problems(dataset, heads)
     )
+    upload_rules.raise_first(upload_rules.size_problems(
+        dataset, sum(sizes.values()), config.SOLAR_MAX_FOLDER_BYTES
+    ))
 
     storage.ensure_room(
         storage.solar_report_dir(report["report_name"]),

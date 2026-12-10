@@ -18,10 +18,10 @@ Each rule has one owner.
 | Layer | Owns | Rule of thumb |
 |---|---|---|
 | Frontend | The form, progress and messages. It asks the backend (`/upload-limits` for its pickers, `/check` for problems) and shows the answers | Decides nothing about validity, so a new UI copies no rules ([docs/api.md, "Building a client"](api.md#building-a-client)) |
-| Backend | Every rule that needs only the request, file names and sizes, the database or the disk: fields, report name, drone model, file types, pairing, counts, sizes, duplicates, report state, completeness. All in `backend/upload_rules.py`, run by `/check`, on upload and on submit | If it can be decided without opening a file, the backend decides it, before anything is sent |
+| Backend | Every rule that needs only the request, file names and sizes (and, on upload, each file's first bytes, to be sure a `.jpg` is a JPEG), the database or the disk: fields, report name, drone model, file types, pairing, counts, sizes, duplicates, report state, completeness. All in `backend/upload_rules.py`, run by `/check`, on upload and on submit | If it can be decided without opening a file, the backend decides it, before anything is sent |
 | Pipeline | What is in the files: decoding, ODX, temperatures, AI, the report. Sorting the handed-over folders into the layout it works with | It checks its input again as a guard, in the Airflow log; a folder the backend made never fails those checks |
 
-Disk space is the one exception: `GET /storage` warns and the user may continue; on upload the backend refuses only when the disk would nearly fill.
+Two things only warn, and the user may continue: low disk space (`GET /storage`) and Solar folders taken in different places (the Solar check's `warnings`). On upload the backend refuses only when the disk would nearly fill.
 
 ### Solar handover
 
@@ -36,6 +36,8 @@ What the backend guarantees when it triggers `SolarPreprocessingPipeline`. The p
 ```
 
 Files are exactly as uploaded: the folders a user chooses are the folders the pipeline gets. Thermal EO and IR hold the same number of images. The pipeline creates everything else (`mapping/images`, `mapping/metadata`, `thermal/metadata`, `thermal/processed`, `Output`).
+
+The rules are written twice, in `backend/upload_rules.py` and in the pipeline's checks. `tests/test_solar_handover.py` keeps them in step: it hands named and randomly generated uploads to the real API and runs the pipeline's own check (`src/check_report.py` of a Solar checkout, `SOLAR_PIPELINE_DIR`, default `../Solar`) on every folder the backend accepted. It also checks that every Solar drone model offered here can be decoded by the pipeline, and that folder names and the base path agree.
 
 ### Right-of-Way handover
 

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from backend import config, row_service, solar_service, upload_rules
 from backend.api.main import app
-from tests.fakes import FakeSolarQueries
+from tests.fakes import FakeSolarQueries, jpeg_bytes
 
 client = TestClient(app)
 
@@ -154,7 +154,7 @@ def test_solar_check_retry_counts_kept_files(solar_db):
     for dataset, sizes in DJI.items():
         client.post(
             f"{SOLAR_URL}/1/datasets/{dataset}/files",
-            files=[("files", (name, b"x")) for name in sizes],
+            files=[("files", (name, upload_rules.JPEG_SIGNATURE)) for name in sizes],
         )
     solar_db.rows[1]["status"] = "Failed"
 
@@ -238,3 +238,176 @@ def test_row_check_invalid_field(row_db, field, value):
 def test_row_check_finds_duplicates(row_db, taken, field):
     row_db.find_taken.return_value = taken
     assert fields(row_check(**ROW_REPORT)) == [field]
+
+
+# ==================================================
+# LOCATIONS: WARNINGS, NOT PROBLEMS
+# ==================================================
+
+SITE = (34.7078, 137.2999)
+RADIUS = 1000
+
+
+def near(dlat=0.0, dlon=0.0, base=SITE):
+    """A position about dlat x 111 km north and dlon x 92 km east of base."""
+    return (base[0] + dlat, base[1] + dlon)
+
+
+def same_site(n=5):
+    return [near(dlat=i * 0.0005) for i in range(n)]  # within ~250 m
+
+
+def codes(warnings):
+    return [(w["code"], w["field"]) for w in warnings]
+
+
+def test_same_site_gives_no_warning():
+    locations = {d: same_site() for d in upload_rules.SOLAR_DATASETS}
+    assert upload_rules.location_warnings(locations, RADIUS) == []
+
+
+def test_distance_is_roughly_right():
+    assert 4900 < upload_rules.distance_m(SITE, near(dlat=0.045)) < 5100
+
+
+@pytest.mark.parametrize("dataset", list(upload_rules.SOLAR_DATASETS))
+def test_one_folder_elsewhere_is_named(dataset):
+    locations = {d: same_site() for d in upload_rules.SOLAR_DATASETS}
+    locations[dataset] = [near(dlat=0.045, base=p) for p in same_site()]
+
+    warnings = upload_rules.location_warnings(locations, RADIUS)
+
+    assert codes(warnings) == [("location_mismatch", dataset)]
+    assert "about 5.0 km from the other folders" in warnings[0]["detail"]
+    assert "report may not make sense" in warnings[0]["detail"]
+
+
+def test_three_places_give_one_warning():
+    locations = {
+        "mapping": same_site(),
+        "thermal_eo": [near(dlat=0.05, base=p) for p in same_site()],
+        "thermal_ir": [near(dlon=0.05, base=p) for p in same_site()],
+    }
+    assert codes(upload_rules.location_warnings(locations, RADIUS)) == [
+        ("location_mismatch", None)
+    ]
+
+
+def test_folder_mixing_places_is_warned():
+    locations = {d: same_site(10) for d in upload_rules.SOLAR_DATASETS}
+    locations["mapping"] = same_site(7) + [near(dlat=0.1)] * 3
+
+    assert codes(upload_rules.location_warnings(locations, RADIUS)) == [
+        ("location_spread", "mapping")
+    ]
+
+
+def test_a_single_stray_image_is_tolerated():
+    locations = {d: same_site(20) for d in upload_rules.SOLAR_DATASETS}
+    locations["mapping"] = same_site(19) + [near(dlat=0.1)]
+    assert upload_rules.location_warnings(locations, RADIUS) == []
+
+
+def test_images_without_position_are_counted():
+    locations = {d: same_site() for d in upload_rules.SOLAR_DATASETS}
+    locations["thermal_ir"] = same_site(3) + [None, None]
+
+    warnings = upload_rules.location_warnings(locations, RADIUS)
+
+    assert codes(warnings) == [("location_unknown", "thermal_ir")]
+    assert warnings[0]["detail"].startswith("2 of 5 images")
+
+
+def test_folder_without_any_position_is_not_compared():
+    locations = {d: same_site() for d in upload_rules.SOLAR_DATASETS}
+    locations["mapping"] = [None] * 3
+    assert codes(upload_rules.location_warnings(locations, RADIUS)) == [
+        ("location_unknown", "mapping")
+    ]
+
+
+def test_no_locations_no_warnings():
+    assert upload_rules.location_warnings({}, RADIUS) == []
+
+
+def solar_check_result(**body):
+    response = client.post(f"{SOLAR_URL}/check", json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_solar_check_warns_but_does_not_stop(solar_db):
+    locations = {
+        "mapping": [near(dlat=0.045)] * 2,
+        "thermal_eo": [SITE] * 2,
+        "thermal_ir": [SITE] * 2,
+    }
+
+    result = solar_check_result(**SOLAR_REPORT, files=as_list(DJI), locations=locations)
+
+    assert result["problems"] == []
+    assert codes(result["warnings"]) == [("location_mismatch", "mapping")]
+
+
+def test_solar_check_without_locations_has_no_warnings(solar_db):
+    result = solar_check_result(**SOLAR_REPORT, files=as_list(DJI))
+    assert result == {"problems": [], "warnings": []}
+
+
+def test_solar_check_refuses_impossible_positions(solar_db):
+    response = client.post(f"{SOLAR_URL}/check", json={
+        **SOLAR_REPORT, "files": as_list(DJI), "locations": {"mapping": [[91, 0]]},
+    })
+    assert response.status_code in (400, 422)
+
+
+def test_location_radius_comes_from_config(solar_db, monkeypatch):
+    monkeypatch.setattr(config, "SOLAR_LOCATION_RADIUS_M", 10_000)
+    locations = {
+        "mapping": [near(dlat=0.045)] * 2,
+        "thermal_eo": [SITE] * 2,
+        "thermal_ir": [SITE] * 2,
+    }
+    result = solar_check_result(**SOLAR_REPORT, files=as_list(DJI), locations=locations)
+    assert result["warnings"] == []
+
+
+def test_solar_check_retry_compares_kept_folders(solar_db):
+    """mapping keeps its images, taken ~5 km away: the server reads them."""
+    assert client.post(SOLAR_URL, json=SOLAR_REPORT).status_code == 201
+    elsewhere = jpeg_bytes(near(dlat=0.045))
+    response = client.post(
+        f"{SOLAR_URL}/1/datasets/mapping/files",
+        files=[("files", (name, elsewhere)) for name in DJI["mapping"]],
+    )
+    assert response.status_code == 200, response.text
+    solar_db.rows[1]["status"] = "Failed"
+
+    thermal = {d: DJI[d] for d in ("thermal_eo", "thermal_ir")}
+    result = solar_check_result(
+        **SOLAR_REPORT,
+        report_id=1,
+        files=as_list(thermal),
+        locations={d: [SITE] * 2 for d in thermal},
+    )
+
+    assert codes(result["warnings"]) == [("location_mismatch", "mapping")]
+
+
+def test_solar_check_retry_replacing_folder_ignores_old_images(solar_db):
+    """A dataset sent with files is being replaced: its old images do not count."""
+    assert client.post(SOLAR_URL, json=SOLAR_REPORT).status_code == 201
+    client.post(
+        f"{SOLAR_URL}/1/datasets/mapping/files",
+        files=[("files", ("DJI_0001.JPG", jpeg_bytes(near(dlat=0.045))))],
+    )
+    solar_db.rows[1]["status"] = "Failed"
+
+    result = solar_check_result(
+        **SOLAR_REPORT,
+        report_id=1,
+        files=as_list(DJI),
+        locations={d: [SITE] * 2 for d in DJI},
+    )
+
+    assert result["warnings"] == []

@@ -57,6 +57,9 @@ STORAGE_MARGIN_BYTES = int(float(_storage.get("margin_gb", 5)) * 1024**3)
 # Most a Solar dataset may hold in total, in bytes.
 SOLAR_MAX_FOLDER_BYTES = int(float(_storage.get("solar_max_folder_gb", 2)) * 1024**3)
 
+# The Solar folders should be from one area: a warning beyond this distance.
+SOLAR_LOCATION_RADIUS_M = float(_storage.get("solar_location_radius_m", 1000))
+
 # An upload is refused if less than this would be left after saving it.
 STORAGE_FLOOR_BYTES = 1024**3
 

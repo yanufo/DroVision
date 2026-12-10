@@ -9,8 +9,21 @@ import streamlit as st
 
 from frontend import api_client
 from frontend.api_client import ApiError
+from frontend.components.confirm import (
+    failed_to_start,
+    go_to_review,
+    md,
+    review,
+    reviewing,
+    when,
+)
 from frontend.components.drone_select import drone_model_select
-from frontend.components.storage_check import check_storage_again, storage_notice
+from frontend.components.storage_check import (
+    check_storage_again,
+    format_size,
+    storage_notice,
+    storage_text,
+)
 from frontend.components.upload_check import (
     check_failed,
     check_row,
@@ -72,6 +85,72 @@ def file_info(upload):
     return (upload.name, upload.size) if upload is not None else None
 
 
+def row_summary(details, inspection_dt, video, srt, sizes):
+    """What is about to be processed, so a mistake stands out."""
+
+    def file_line(upload):
+        return f"{md(upload.name)} · {format_size(upload.size)}" if upload else "-"
+
+    lines = [
+        f"**Report** {md(details['report_name'])}",
+        f"**Drone model** {md(details['drone_model'])}",
+        f"**UAV ID** {md(details['uav_id'])}",
+        f"**Inspection date/time** {when(inspection_dt)}",
+        f"**Safe clearance distance** {details['safe_clearance']} m",
+        f"**Video** {file_line(video)}",
+        f"**Subtitle (SRT)** {file_line(srt)}",
+    ]
+    space = storage_text("row", sizes)
+    if space:
+        lines.append(f"**Disk space** {space}")
+    st.markdown("  \n".join(lines))
+
+
+def blocked(details, video, srt, enough_space, sizes, storage_key):
+    """Show why the report cannot start yet, and return True; else False."""
+
+    try:
+        problems = check_row(details, file_info(video), file_info(srt))
+    except ApiError as error:
+        check_failed(error)
+        return True
+
+    if problems:
+        show_problems(problems)
+        return True
+
+    if not enough_space:
+        st.error("Not enough free disk space. Tick 'Continue anyway' to proceed.")
+        return True
+
+    if not st.session_state.get(storage_key) and not check_storage_again("row", sizes):
+        st.error(
+            "Free disk space has run low. Click Start Processing again to "
+            "review the warning."
+        )
+        return True
+
+    return False
+
+
+def details_buttons(review_key, fk):
+    """Cancel and Next, under the form."""
+    st.divider()
+    col1, col2 = st.columns(2)
+    if col1.button("Cancel", key=f"cancel_{fk}", use_container_width=True):
+        # A new form next time; st.rerun() closes the dialog.
+        st.session_state.form_key += 1
+        st.rerun()
+    col2.button(
+        "Next",
+        key=f"next_{fk}",
+        use_container_width=True,
+        type="primary",
+        on_click=go_to_review,
+        args=(review_key,),
+    )
+
+
 # ==================================================
 # UPLOAD DIALOG
 # ==================================================
@@ -92,165 +171,126 @@ def new_row_report_dialog():
     # Upload files
     # --------------------------------------------------
 
-    st.write("### Inspection Files")
+    # The form. Hidden, not left out, on the review step: see confirm.py.
+    review_key = f"row_review_{fk}"
+    form_key = f"row_form_{fk}"
 
-    st.markdown(UPLOADER_CSS, unsafe_allow_html=True)
+    with st.container(key=form_key):
+        st.write("### Inspection Files")
 
-    types = file_types()
+        st.markdown(UPLOADER_CSS, unsafe_allow_html=True)
 
-    with st.container(key="row_files"):
+        types = file_types()
+
+        with st.container(key="row_files"):
+            col1, col2 = st.columns(2)
+
+            with col1:
+                uploaded_video = file_picker("Choose a MP4 file", types["video"], f"video_{fk}")
+
+            with col2:
+                uploaded_srt = file_picker("Choose a SRT file", types["srt"], f"srt_{fk}")
+
+        sizes = {
+            "video": uploaded_video.size if uploaded_video else 0,
+            "srt": uploaded_srt.size if uploaded_srt else 0,
+        }
+        storage_key = f"row_storage_{fk}"
+        enough_space = storage_notice("row", sizes, key=storage_key)
+
+        # --------------------------------------------------
+        # Inspection information
+        # --------------------------------------------------
+
+        st.write("### Inspection Information")
+
         col1, col2 = st.columns(2)
 
         with col1:
-            uploaded_video = file_picker("Choose a MP4 file", types["video"], f"video_{fk}")
+
+            report_name = st.text_input(
+                "Report Name",
+                key=f"name_{fk}",
+                help="Letters, digits, '_' and '-' only. Shown in the report list; "
+                "processing still names the files after UAV ID, date/time and "
+                "safe clearance distance.",
+            )
+
+            drone_model = drone_model_select("row", key=f"drone_{fk}")
+
+            selected_id = st.text_input(
+                "UAV ID",
+                key=f"uav_{fk}",
+            )
+
+            safe_clearance = st.number_input(
+                "Safe Clearance Distance (m)",
+                min_value=0,
+                max_value=200,
+                value=None,
+                placeholder="0",
+                key=f"sc_{fk}",
+            )
+
+            with st.expander("ℹ️ What is Safe Clearance Distance?"):
+                st.write('''
+                    Safe clearance distance is the mandatory minimum distance from electrical line and people, buildings, trees, or equipment to stop electric shocks and arcing
+                ''')
+                st.image(IMAGES_DIR / "safe_clear_distance_info.png")
 
         with col2:
-            uploaded_srt = file_picker("Choose a SRT file", types["srt"], f"srt_{fk}")
 
-    sizes = {
-        "video": uploaded_video.size if uploaded_video else 0,
-        "srt": uploaded_srt.size if uploaded_srt else 0,
+            inspection_dt = st.datetime_input(
+                "Inspection Date Time",
+                value=None,
+                key=f"dt_{fk}",
+            )
+
+    # Checked when Next is clicked and on every run of the review, so
+    # nothing that changed since (a name taken, the disk filling) slips by.
+    details = {
+        "report_name": report_name.strip(),
+        "drone_model": drone_model,
+        "uav_id": selected_id.strip(),
+        "inspection_datetime": inspection_dt and inspection_dt.isoformat(),
+        "safe_clearance": safe_clearance,
     }
-    storage_key = f"row_storage_{fk}"
-    enough_space = storage_notice("row", sizes, key=storage_key)
+    ready = reviewing(review_key) and not blocked(
+        details, uploaded_video, uploaded_srt, enough_space, sizes, storage_key
+    )
 
-    # --------------------------------------------------
-    # Inspection information
-    # --------------------------------------------------
+    started = review(
+        review_key,
+        ready,
+        form_key,
+        lambda: row_summary(details, inspection_dt, uploaded_video, uploaded_srt, sizes),
+        "Start Processing",
+    )
 
-    st.write("### Inspection Information")
+    if not started:
+        if not reviewing(review_key):
+            details_buttons(review_key, fk)
+        return
 
-    col1, col2 = st.columns(2)
-
-    with col1:
-
-        report_name = st.text_input(
-            "Report Name",
-            key=f"name_{fk}",
-            help="Letters, digits, '_' and '-' only. Shown in the report list; "
-            "processing still names the files after UAV ID, date/time and "
-            "safe clearance distance.",
-        )
-
-        drone_model = drone_model_select("row", key=f"drone_{fk}")
-
-        selected_id = st.text_input(
-            "UAV ID",
-            key=f"uav_{fk}",
-        )
-
-        safe_clearance = st.number_input(
-            "Safe Clearance Distance (m)",
-            min_value=0,
-            max_value=200,
-            value=None,
-            placeholder="0",
-            key=f"sc_{fk}",
-        )
-
-        with st.expander("ℹ️ What is Safe Clearance Distance?"):
-            st.write('''
-                Safe clearance distance is the mandatory minimum distance from electrical line and people, buildings, trees, or equipment to stop electric shocks and arcing
-            ''')
-            st.image(IMAGES_DIR / "safe_clear_distance_info.png")
-
-    with col2:
-
-        inspection_dt = st.datetime_input(
-            "Inspection Date Time",
-            value=None,
-            key=f"dt_{fk}",
-        )
-
-    st.divider()
-
-    # --------------------------------------------------
-    # Buttons
-    # --------------------------------------------------
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        cancel = st.button(
-            "Cancel",
-            key=f"cancel_{fk}",
-            use_container_width=True,
-        )
-
-    with col2:
-        start = st.button(
-            "Start Processing",
-            key=f"start_{fk}",
-            use_container_width=True,
-            type="primary",
-        )
-
-    # --------------------------------------------------
-    # Cancel
-    # --------------------------------------------------
-
-    if cancel:
-
-        st.session_state.form_key += 1
-    
-        st.rerun()
-
-    # --------------------------------------------------
-    # Start Processing
-    # --------------------------------------------------
-
-    if start:
-
-        details = {
-            "report_name": report_name.strip(),
-            "drone_model": drone_model,
-            "uav_id": selected_id.strip(),
-            "inspection_datetime": inspection_dt and inspection_dt.isoformat(),
-            "safe_clearance": safe_clearance,
-        }
-
-        try:
-            problems = check_row(
-                details, file_info(uploaded_video), file_info(uploaded_srt)
+    try:
+        with st.spinner("Uploading. Please keep this window open."):
+            api_client.create_row_report(
+                report_name=report_name.strip(),
+                drone_model=drone_model,
+                uav_id=selected_id.strip(),
+                inspection_datetime=inspection_dt,
+                safe_clearance=safe_clearance,
+                video=uploaded_video,
+                srt=uploaded_srt,
             )
-        except ApiError as error:
-            check_failed(error)
-            return
+    except ApiError as error:
+        failed_to_start(review_key, str(error))
+        return
 
-        if problems:
-            show_problems(problems)
-            return
+    # --------------------------------------------------
+    # Reset form
+    # --------------------------------------------------
 
-        if not enough_space:
-            st.error("Not enough free disk space. Tick 'Continue anyway' to proceed.")
-            return
+    st.session_state.form_key += 1
 
-        if not st.session_state.get(storage_key) and not check_storage_again("row", sizes):
-            st.error(
-                "Free disk space has run low. Click Start Processing again to "
-                "review the warning."
-            )
-            return
-
-        try:
-            with st.spinner("Uploading. Please keep this window open."):
-                api_client.create_row_report(
-                    report_name=report_name.strip(),
-                    drone_model=drone_model,
-                    uav_id=selected_id.strip(),
-                    inspection_datetime=inspection_dt,
-                    safe_clearance=safe_clearance,
-                    video=uploaded_video,
-                    srt=uploaded_srt,
-                )
-        except ApiError as error:
-            st.error(str(error))
-            return
-
-        # --------------------------------------------------
-        # Reset form
-        # --------------------------------------------------
-
-        st.session_state.form_key += 1
-    
-        st.rerun()
+    st.rerun()

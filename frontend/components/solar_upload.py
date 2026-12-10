@@ -12,12 +12,23 @@ import streamlit as st
 
 from frontend import api_client
 from frontend.api_client import ApiError
+from frontend.components.confirm import (
+    failed_to_start,
+    go_to_review,
+    md,
+    review,
+    reviewing,
+    when,
+)
 from frontend.components.drone_select import drone_model_select
+from frontend.components.gps import capture_range
+from frontend.components.gps import locations as gps_locations
 from frontend.components.storage_check import (
     GB,
     check_storage_again,
     format_size,
     storage_notice,
+    storage_text,
 )
 from frontend.components.upload_check import (
     check_failed,
@@ -25,6 +36,7 @@ from frontend.components.upload_check import (
     picker_types,
     problems_for,
     show_problems,
+    show_warnings,
     types_text,
     upload_limits,
 )
@@ -74,7 +86,9 @@ def limits():
     try:
         return upload_limits()
     except ApiError:
-        return {"solar_max_folder_size": 2 * GB, "solar_file_types": {}}
+        # Every Solar folder takes JPEG only, whatever the drone.
+        jpeg = {dataset: [".jpg", ".jpeg"] for dataset in DATASETS}
+        return {"solar_max_folder_size": 2 * GB, "solar_file_types": {"": jpeg}}
 
 
 def limit_text(limit):
@@ -278,8 +292,136 @@ def uploaded_dataset(dataset, label, summary, replaced, fk):
 
 
 # ==================================================
+# SUMMARY BEFORE PROCESSING
+# ==================================================
+
+def _range_text(span):
+    """"08 Oct 2026 14:05 to 14:40", or the full date on both sides."""
+    if span is None:
+        return "no capture time in the images"
+    first, last = span
+    if first.date() == last.date():
+        return f"{when(first)} to {last:%H:%M}"
+    return f"{when(first)} to {when(last)}"
+
+
+def solar_summary(parameters, inspection_dt, datasets, uploaded, warnings,
+                  sizes, cache_key):
+    """What is about to be processed, so a mistake stands out.
+
+    datasets: {dataset: new uploads or None}; a retry's datasets that keep
+    their images are not in it, and uploaded has their summary.
+    """
+
+    st.markdown(
+        f"**Report** {md(parameters['report_name'])}  \n"
+        f"**Drone model** {md(parameters['drone_model'])}  \n"
+        f"**Inspection site** {md(parameters['inspection_site'])}  \n"
+        f"**UAV ID** {md(parameters['uav_id'])}  \n"
+        f"**Inspection date/time** {when(inspection_dt)}"
+    )
+
+    rows = ["| Folder | Chosen | Files | Size | Images taken |", "|---|---|---|---|---|"]
+    counts = {}
+    for dataset, label in DATASETS.items():
+        uploads = datasets.get(dataset)
+        if uploads:
+            counts[dataset] = len(uploads)
+            rows.append(
+                f"| {label} | {md(', '.join(folder_names(uploads)))} "
+                f"| {len(uploads)} | {format_size(sum(u.size for u in uploads))} "
+                f"| {_range_text(capture_range(uploads, cache_key))} |"
+            )
+        elif uploaded and dataset not in datasets:
+            kept = uploaded[dataset]
+            counts[dataset] = kept["file_count"]
+            rows.append(
+                f"| {label} | uploaded earlier | {kept['file_count']} "
+                f"| {format_size(kept['total_size'])} | - |"
+            )
+    st.markdown("\n".join(rows))
+
+    st.markdown(
+        f"**Thermal pairs** {counts.get('thermal_eo', 0)} EO / "
+        f"{counts.get('thermal_ir', 0)} IR"
+    )
+
+    if warnings:
+        st.markdown(
+            "**Location** ⚠️ you chose to continue anyway:\n"
+            + "\n".join(f"- {md(w['detail'])}" for w in warnings)
+        )
+    else:
+        st.markdown("**Location** ✓ all folders from the same area")
+
+    space = storage_text("solar", sizes)
+    if space:
+        st.markdown(f"**Disk space** {space}")
+
+
+def blocked(problems, same_place, enough_space, sizes, storage_key):
+    """Show why the report cannot start yet, and return True; else False."""
+
+    if problems is None:
+        return True
+
+    if problems:
+        show_problems(problems)
+        return True
+
+    if not same_place:
+        st.error(
+            "The folders may not be from the same inspection area. Tick "
+            "'Continue anyway' to proceed."
+        )
+        return True
+
+    if not enough_space:
+        st.error("Not enough free disk space. Tick 'Continue anyway' to proceed.")
+        return True
+
+    if (
+        any(sizes.values())
+        and not st.session_state.get(storage_key)
+        and not check_storage_again("solar", sizes)
+    ):
+        st.error(
+            "Free disk space has run low. Click the button again to "
+            "review the warning."
+        )
+        return True
+
+    return False
+
+
+# ==================================================
 # FORM
 # ==================================================
+
+def details_buttons(retry, review_key, fk):
+    """Cancel and Next, under the form."""
+    st.divider()
+    col1, col2 = st.columns(2)
+    if retry:
+        col1.button(
+            "Cancel",
+            key=f"solar_cancel_{fk}",
+            use_container_width=True,
+            on_click=close_retry,
+        )
+    elif col1.button("Cancel", key=f"solar_cancel_{fk}", use_container_width=True):
+        # A new form next time; st.rerun() closes the dialog.
+        st.session_state.solar_form_key += 1
+        st.rerun()
+    col2.button(
+        "Next",
+        key=f"solar_next_{fk}",
+        use_container_width=True,
+        type="primary",
+        on_click=go_to_review,
+        args=(review_key,),
+    )
+
 
 def solar_form(report=None):
     """The new-report form, or, given a Failed report, the form to retry it.
@@ -304,161 +446,143 @@ def solar_form(report=None):
         uploaded = None
         replaced = None
 
-    st.write("### Inspection Images")
+    # The form. Hidden, not left out, on the review step: see confirm.py.
+    review_key = f"solar_review_{fk}"
+    form_key = f"solar_form_{fk}"
 
-    st.markdown(UPLOADER_CSS, unsafe_allow_html=True)
-    settings = limits()
+    with st.container(key=form_key):
+        st.write("### Inspection Images")
 
-    initial = report or {}
+        st.markdown(UPLOADER_CSS, unsafe_allow_html=True)
+        settings = limits()
 
-    # Before the folders: their captions name the drone's file types.
-    drone_model = drone_model_select(
-        "solar",
-        key=f"solar_drone_{fk}",
-        default=initial.get("drone_model"),
-    )
+        initial = report or {}
 
-    # The datasets that get new files, {dataset: uploads or None}, and where
-    # each one's summary goes.
-    datasets = {}
-    slots = {}
+        # Before the folders: their captions name the drone's file types.
+        drone_model = drone_model_select(
+            "solar",
+            key=f"solar_drone_{fk}",
+            default=initial.get("drone_model"),
+        )
 
-    with st.container(key="solar_folders"):
-        for dataset, label in DATASETS.items():
+        # The datasets that get new files, {dataset: uploads or None}, and where
+        # each one's summary goes.
+        datasets = {}
+        slots = {}
 
-            if dataset == "thermal_eo":
-                st.info(
-                    "**Thermal mission:** EO and IR images must come in "
-                    "pairs: one EO image for each IR image, taken at the same "
-                    "moment with the same field of view (FOV)."
+        with st.container(key="solar_folders"):
+            for dataset, label in DATASETS.items():
+
+                if dataset == "thermal_eo":
+                    st.info(
+                        "**Thermal mission:** EO and IR images must come in "
+                        "pairs: one EO image for each IR image, taken at the same "
+                        "moment with the same field of view (FOV)."
+                    )
+
+                if retry and uploaded[dataset]["file_count"] and dataset not in replaced:
+                    uploaded_dataset(dataset, label, uploaded[dataset], replaced, fk)
+                    continue
+
+                datasets[dataset], slots[dataset] = folder_uploader(
+                    dataset, label, fk, settings, drone_model
                 )
 
-            if retry and uploaded[dataset]["file_count"] and dataset not in replaced:
-                uploaded_dataset(dataset, label, uploaded[dataset], replaced, fk)
-                continue
+                if retry and uploaded[dataset]["file_count"]:
+                    st.button(
+                        f"Keep the {uploaded[dataset]['file_count']} uploaded files",
+                        key=f"keep_{dataset}_{fk}",
+                        on_click=replaced.discard,
+                        args=(dataset,),
+                    )
 
-            datasets[dataset], slots[dataset] = folder_uploader(
-                dataset, label, fk, settings, drone_model
+        sizes = {
+            dataset: sum(upload.size for upload in datasets.get(dataset) or [])
+            for dataset in DATASETS
+        }
+        storage_key = f"solar_storage_{fk}"
+        enough_space = storage_notice("solar", sizes, key=storage_key)
+
+        st.write("### Inspection Information")
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+            report_name = st.text_input(
+                "Report Name",
+                value=initial.get("report_name", ""),
+                key=f"solar_name_{fk}",
+                help="Letters, digits, '_' and '-' only",
+            )
+            uav_id = st.text_input(
+                "UAV ID",
+                value=initial.get("uav_id", ""),
+                key=f"solar_uav_{fk}",
             )
 
-            if retry and uploaded[dataset]["file_count"]:
-                st.button(
-                    f"Keep the {uploaded[dataset]['file_count']} uploaded files",
-                    key=f"keep_{dataset}_{fk}",
-                    on_click=replaced.discard,
-                    args=(dataset,),
-                )
+        with col2:
+            inspection_site = st.text_input(
+                "Inspection Site",
+                value=initial.get("inspection_site", ""),
+                key=f"solar_site_{fk}",
+            )
+            inspection_dt = st.datetime_input(
+                "Inspection Date Time",
+                value=(
+                    datetime.fromisoformat(initial["inspection_datetime"])
+                    if retry else None
+                ),
+                key=f"solar_dt_{fk}",
+            )
 
-    sizes = {
-        dataset: sum(upload.size for upload in datasets.get(dataset) or [])
-        for dataset in DATASETS
-    }
-    storage_key = f"solar_storage_{fk}"
-    enough_space = storage_notice("solar", sizes, key=storage_key)
+        parameters = {
+            "report_name": report_name.strip(),
+            "drone_model": drone_model,
+            "inspection_site": inspection_site.strip(),
+            "uav_id": uav_id.strip(),
+            "inspection_datetime": inspection_dt and inspection_dt.isoformat(),
+        }
 
-    st.write("### Inspection Information")
+        # Ask the server about the form as it stands. Every dataset with a picker
+        # is sent, empty or not; datasets of a retry that keep their files are
+        # left out, and the server checks those itself.
+        chosen = {dataset: manifest(uploads or []) for dataset, uploads in datasets.items()}
+        positions = gps_locations(datasets, cache_key=f"solar_gps_{fk}")
+        try:
+            result = check_solar(
+                parameters, chosen, report["id"] if retry else None, positions
+            )
+            problems, warnings = result["problems"], result["warnings"]
+        except ApiError as error:
+            check_failed(error)
+            problems, warnings = None, []
 
-    col1, col2 = st.columns(2)
+        for dataset, slot in slots.items():
+            if slot is not None:
+                show_summary(slot, datasets[dataset], problems_for(problems or [], dataset))
 
-    with col1:
-        report_name = st.text_input(
-            "Report Name",
-            value=initial.get("report_name", ""),
-            key=f"solar_name_{fk}",
-            help="Letters, digits, '_' and '-' only",
-        )
-        uav_id = st.text_input(
-            "UAV ID",
-            value=initial.get("uav_id", ""),
-            key=f"solar_uav_{fk}",
-        )
+        same_place = show_warnings(warnings, key=f"solar_location_{fk}")
 
-    with col2:
-        inspection_site = st.text_input(
-            "Inspection Site",
-            value=initial.get("inspection_site", ""),
-            key=f"solar_site_{fk}",
-        )
-        inspection_dt = st.datetime_input(
-            "Inspection Date Time",
-            value=(
-                datetime.fromisoformat(initial["inspection_datetime"])
-                if retry else None
-            ),
-            key=f"solar_dt_{fk}",
-        )
+    # Checked when Next is clicked and on every run of the review, so
+    # nothing that changed since (a name taken, the disk filling) slips by.
+    ready = reviewing(review_key) and not blocked(
+        problems, same_place, enough_space, sizes, storage_key
+    )
 
-    parameters = {
-        "report_name": report_name.strip(),
-        "drone_model": drone_model,
-        "inspection_site": inspection_site.strip(),
-        "uav_id": uav_id.strip(),
-        "inspection_datetime": inspection_dt and inspection_dt.isoformat(),
-    }
+    started = review(
+        review_key,
+        ready,
+        form_key,
+        lambda: solar_summary(
+            parameters, inspection_dt, datasets, uploaded, warnings,
+            sizes, f"solar_gps_{fk}",
+        ),
+        "Regenerate Report" if retry else "Start Processing",
+    )
 
-    # Ask the server about the form as it stands. Every dataset with a picker
-    # is sent, empty or not; datasets of a retry that keep their files are
-    # left out, and the server checks those itself.
-    chosen = {dataset: manifest(uploads or []) for dataset, uploads in datasets.items()}
-    try:
-        problems = check_solar(parameters, chosen, report["id"] if retry else None)
-    except ApiError as error:
-        check_failed(error)
-        problems = None
-
-    for dataset, slot in slots.items():
-        if slot is not None:
-            show_summary(slot, datasets[dataset], problems_for(problems or [], dataset))
-
-    st.divider()
-
-    col1, col2 = st.columns(2)
-
-    if retry:
-        col1.button(
-            "Cancel",
-            key=f"solar_cancel_{fk}",
-            use_container_width=True,
-            on_click=close_retry,
-        )
-        start = col2.button(
-            "Regenerate Report",
-            key=f"solar_start_{fk}",
-            use_container_width=True,
-            type="primary",
-        )
-    else:
-        if col1.button("Cancel", key=f"solar_cancel_{fk}", use_container_width=True):
-            st.session_state.solar_form_key += 1
-            st.rerun()
-
-        start = col2.button(
-            "Start Processing",
-            key=f"solar_start_{fk}",
-            use_container_width=True,
-            type="primary",
-        )
-
-    if not start or problems is None:
-        return
-
-    if problems:
-        show_problems(problems)
-        return
-
-    if not enough_space:
-        st.error("Not enough free disk space. Tick 'Continue anyway' to proceed.")
-        return
-
-    if (
-        any(sizes.values())
-        and not st.session_state.get(storage_key)
-        and not check_storage_again("solar", sizes)
-    ):
-        st.error(
-            "Free disk space has run low. Click the button again to "
-            "review the warning."
-        )
+    if not started:
+        if not reviewing(review_key):
+            details_buttons(retry, review_key, fk)
         return
 
     new_files = {dataset: uploads for dataset, uploads in datasets.items() if uploads}
@@ -469,7 +593,7 @@ def solar_form(report=None):
         else:
             send_report(parameters, new_files)
     except ApiError as error:
-        st.error(str(error))
+        failed_to_start(review_key, str(error))
         return
 
     if retry:

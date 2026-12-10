@@ -86,3 +86,30 @@ class FakeResponse:
     def raise_for_status(self):
         if not self.ok:
             raise RuntimeError(f"HTTP {self.status_code}")
+
+
+def jpeg_bytes(position=None, taken=None):
+    """A tiny real JPEG, with EXIF GPS (lat, lon) and capture time if given."""
+    import io
+
+    from PIL import Image
+
+    exif = Image.Exif()
+    if position is not None:
+        def dms(value):
+            value = abs(value)
+            degrees = int(value)
+            minutes = int((value - degrees) * 60)
+            return (degrees, minutes, round((value - degrees - minutes / 60) * 3600, 4))
+
+        lat, lon = position
+        exif.get_ifd(0x8825).update({
+            1: "S" if lat < 0 else "N", 2: dms(lat),
+            3: "W" if lon < 0 else "E", 4: dms(lon),
+        })
+    if taken is not None:
+        exif.get_ifd(0x8769)[36867] = taken.strftime("%Y:%m:%d %H:%M:%S")
+
+    data = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(data, "JPEG", exif=exif)
+    return data.getvalue()

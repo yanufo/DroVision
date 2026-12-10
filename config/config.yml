@@ -25,6 +25,10 @@ storage:
   # One file is also limited by maxUploadSize in .streamlit/config.toml
   # (2000 MB); a higher folder limit needs no change there.
   solar_max_folder_gb: 2
+  # The user is warned (not stopped) if the mapping, thermal EO and thermal IR
+  # folders were not taken within this many metres of each other, read from
+  # the images' GPS positions.
+  solar_location_radius_m: 1000
   # WSL2 only: the Windows drive holding WSL's virtual disk, mounted read-only
   # into the API container (e.g. /mnt/c:/host/c:ro). Inside WSL, free space
   # shows the virtual disk's size limit, not what Windows actually has free.

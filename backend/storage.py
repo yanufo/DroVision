@@ -67,6 +67,15 @@ def file_size(source):
     return size
 
 
+def file_head(source, count):
+    """The first count bytes of a seekable binary file object. Leaves it at the start."""
+
+    source.seek(0)
+    head = source.read(count)
+    source.seek(0)
+    return head
+
+
 def ensure_room(path, incoming):
     """Raise InsufficientStorageError if incoming bytes would nearly fill the disk."""
 
@@ -229,8 +238,8 @@ def save_solar_file(report_name, dataset, filename, source):
         partial.unlink(missing_ok=True)
 
 
-def _solar_images(report_name, dataset):
-    """The complete images of a dataset."""
+def solar_images(report_name, dataset):
+    """The complete images of a dataset, as Paths."""
     folder = solar_report_dir(report_name) / config.SOLAR_DATASETS[dataset]
     return [
         path
@@ -243,14 +252,14 @@ def solar_file_sizes(report_name, dataset):
     """Return {name: size in bytes} of the complete files of a dataset."""
     return {
         path.name: path.stat().st_size
-        for path in _solar_images(report_name, dataset)
+        for path in solar_images(report_name, dataset)
     }
 
 
 def count_solar_files(report_name):
     """Return {dataset: number of complete images}."""
     return {
-        dataset: len(_solar_images(report_name, dataset))
+        dataset: len(solar_images(report_name, dataset))
         for dataset in config.SOLAR_DATASETS
     }
 
@@ -260,7 +269,7 @@ def solar_file_summary(report_name):
     summary = {}
 
     for dataset in config.SOLAR_DATASETS:
-        images = _solar_images(report_name, dataset)
+        images = solar_images(report_name, dataset)
         summary[dataset] = {
             "file_count": len(images),
             "total_size": sum(path.stat().st_size for path in images),

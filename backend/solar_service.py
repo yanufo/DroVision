@@ -1,19 +1,17 @@
 """Solar report operations, called by backend/api/solar.py.
 
 A report is created, receives its images in any number of uploads and is then
-submitted. Only submit_report() starts the pipeline. backend/status_sync.py
+submitted. Only submit_report() starts the pipeline. backend/solar_status_sync.py
 follows the run from there.
 """
 
 from datetime import datetime, timezone
 
-import requests
-
 from backend import (
     airflow,
     config,
     image_gps,
-    status_sync,
+    solar_status_sync,
     storage,
     upload_rules,
     validation,
@@ -93,7 +91,7 @@ def check_report(details, files, report_id=None):
     report_name = details.get("report_name") or ""
     drone_model = details.get("drone_model") or ""
 
-    problems = validation.report_name_problems(report_name)
+    problems = upload_rules.report_name_problems(report_name)
 
     if not problems:
         own = report is not None and report["report_name"] == report_name
@@ -338,27 +336,27 @@ def delete_report(report_id):
 
 
 def _stop_runs(report):
-    """Stop the preprocessing run and, if it has started, the processing run."""
+    """Stop the preprocessing run and, if it has started, the processing run.
 
-    try:
-        if report["pipeline_run_id"]:
-            airflow.stop_airflow_run(
-                config.SOLAR_PREPROCESSING_DAG_ID,
-                report["pipeline_run_id"],
-            )
+    Raises PipelineError if Airflow cannot be reached.
+    """
 
-        if report["triggered_at"] is not None:
-            second = status_sync.find_processing_run(
-                report["report_name"],
-                report["triggered_at"].replace(tzinfo=timezone.utc),
+    if report["pipeline_run_id"]:
+        airflow.stop_run(
+            config.SOLAR_PREPROCESSING_DAG_ID,
+            report["pipeline_run_id"],
+        )
+
+    if report["triggered_at"] is not None:
+        second = solar_status_sync.find_processing_run(
+            report["report_name"],
+            report["triggered_at"].replace(tzinfo=timezone.utc),
+        )
+        if second is not None and second["state"] in ("queued", "running"):
+            airflow.stop_run(
+                config.SOLAR_PROCESSING_DAG_ID,
+                second["dag_run_id"],
             )
-            if second is not None and second["state"] in ("queued", "running"):
-                airflow.stop_airflow_run(
-                    config.SOLAR_PROCESSING_DAG_ID,
-                    second["dag_run_id"],
-                )
-    except requests.RequestException as error:
-        raise PipelineError("Could not reach Airflow to stop the run.") from error
 
 
 def build_zip(report_ids):
@@ -459,7 +457,7 @@ def submit_report(report_id, expected_files=None):
         raise ReportStateError("The report has already been submitted.")
 
     try:
-        # If the outcome is unknown, status_sync looks for the run.
+        # If the outcome is unknown, solar_status_sync looks for the run.
         airflow.trigger_run(
             config.SOLAR_PREPROCESSING_DAG_ID,
             run_id,

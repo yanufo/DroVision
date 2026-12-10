@@ -33,19 +33,13 @@ from frontend.components.storage_check import (
 from frontend.components.upload_check import (
     check_failed,
     check_solar,
+    form_settings,
     picker_types,
     problems_for,
     show_problems,
     show_warnings,
     types_text,
-    upload_limits,
 )
-
-DATASETS = {
-    "mapping": "Mapping mission: EO images",
-    "thermal_eo": "Thermal mission: EO images",
-    "thermal_ir": "Thermal mission: IR images",
-}
 
 # Images per request. Small, so that the progress bar moves.
 BATCH_SIZE = 5
@@ -80,15 +74,9 @@ UPLOADER_CSS = """
 """
 
 
-def limits():
-    """The server's upload settings, or defaults that let everything through
-    if it cannot say: the checks will then report the problem."""
-    try:
-        return upload_limits()
-    except ApiError:
-        # Every Solar folder takes JPEG only, whatever the drone.
-        jpeg = {dataset: [".jpg", ".jpeg"] for dataset in DATASETS}
-        return {"solar_max_folder_size": 2 * GB, "solar_file_types": {"": jpeg}}
+def datasets_labels():
+    """{dataset: label} in the order of the form, as the server names them."""
+    return form_settings()["solar_datasets"]
 
 
 def limit_text(limit):
@@ -252,7 +240,7 @@ def resend_report(report_id, parameters, datasets, uploaded):
         {
             dataset: len(datasets[dataset]) if dataset in datasets
             else uploaded[dataset]["file_count"]
-            for dataset in DATASETS
+            for dataset in datasets_labels()
         },
     )
 
@@ -323,7 +311,7 @@ def solar_summary(parameters, inspection_dt, datasets, uploaded, warnings,
 
     rows = ["| Folder | Chosen | Files | Size | Images taken |", "|---|---|---|---|---|"]
     counts = {}
-    for dataset, label in DATASETS.items():
+    for dataset, label in datasets_labels().items():
         uploads = datasets.get(dataset)
         if uploads:
             counts[dataset] = len(uploads)
@@ -454,7 +442,7 @@ def solar_form(report=None):
         st.write("### Inspection Images")
 
         st.markdown(UPLOADER_CSS, unsafe_allow_html=True)
-        settings = limits()
+        settings = form_settings()
 
         initial = report or {}
 
@@ -471,7 +459,7 @@ def solar_form(report=None):
         slots = {}
 
         with st.container(key="solar_folders"):
-            for dataset, label in DATASETS.items():
+            for dataset, label in settings["solar_datasets"].items():
 
                 if dataset == "thermal_eo":
                     st.info(
@@ -498,7 +486,7 @@ def solar_form(report=None):
 
         sizes = {
             dataset: sum(upload.size for upload in datasets.get(dataset) or [])
-            for dataset in DATASETS
+            for dataset in settings["solar_datasets"]
         }
         storage_key = f"solar_storage_{fk}"
         enough_space = storage_notice("solar", sizes, key=storage_key)

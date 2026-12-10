@@ -411,3 +411,30 @@ def test_solar_check_retry_replacing_folder_ignores_old_images(solar_db):
     )
 
     assert result["warnings"] == []
+
+
+# ==================================================
+# RIGHT-OF-WAY FIELDS
+# ==================================================
+
+@pytest.mark.parametrize("uav_id, ok", [
+    ("", True),          # missing is required_problems()' to say
+    (None, True),
+    ("007", True),
+    ("123456789", True),
+    ("1234567890", False),
+    ("12a", False),
+])
+def test_uav_id_problems(uav_id, ok):
+    assert (upload_rules.uav_id_problems(uav_id) == []) is ok
+
+
+@pytest.mark.parametrize("clearance, ok", [
+    (None, True),
+    (0, True),
+    (200, True),
+    (-1, False),
+    (201, False),
+])
+def test_safe_clearance_problems(clearance, ok):
+    assert (upload_rules.safe_clearance_problems(clearance) == []) is ok

@@ -63,6 +63,16 @@ def _get_statuses(path, report_ids):
 # REFERENCE DATA
 # ==================================================
 
+def get_version():
+    """The application's version, from GET /health. Raises ApiError."""
+    try:
+        response = httpx.get(f"{API_URL.rstrip('/')}/health", timeout=5)
+        response.raise_for_status()
+    except httpx.HTTPError as error:
+        raise ApiError("The DroVision server cannot be reached.") from error
+    return response.json()["version"]
+
+
 def get_drone_models(inspection_type):
     """Drone models that may be chosen for "row" or "solar"."""
     return _request(
@@ -76,9 +86,12 @@ def get_upload_limits():
     """Return the settings of the upload forms.
 
     {"solar_max_folder_size": bytes,
+     "solar_datasets": {dataset: label},
      "solar_file_types": {drone model: {dataset: [".jpg", ...]}},
      "row_file_types": {"video": [".mp4"], "srt": [".srt"]},
-     "report_name_pattern": regular expression}
+     "report_name_pattern": regular expression,
+     "uav_id_pattern": regular expression,
+     "safe_clearance_range": [lowest, highest] in metres}
     For file pickers and hints only: whether an upload is acceptable is the
     check_*_report() functions' to say.
     """

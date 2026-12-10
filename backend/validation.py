@@ -1,11 +1,7 @@
-"""Checks shared by the inspection types. The rules are in upload_rules.py."""
+"""Checks that combine upload_rules.py with the database's reference data."""
 
 from backend import upload_rules
 from database import reference_queries
-
-
-def report_name_problems(report_name):
-    return upload_rules.report_name_problems(report_name)
 
 
 def drone_model_problems(inspection_type, drone_model):
@@ -15,7 +11,7 @@ def drone_model_problems(inspection_type, drone_model):
 
 def check_report_name(report_name):
     """The name may become a folder or file name, so nothing else may get through."""
-    upload_rules.raise_first(report_name_problems(report_name))
+    upload_rules.raise_first(upload_rules.report_name_problems(report_name))
 
 
 def check_drone_model(inspection_type, drone_model):

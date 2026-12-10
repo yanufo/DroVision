@@ -1,5 +1,6 @@
 import streamlit as st
 
+from frontend import api_client
 from frontend.components.notifications import notification_bell
 from frontend.paths import IMAGES_DIR
 
@@ -65,8 +66,15 @@ pg = st.navigation([
 with st.sidebar:
     notification_bell()
 
-# App's version number
-__version__ = "0.2.0"
-st.sidebar.caption(f"Version {__version__}")
+@st.cache_data(ttl=600, show_spinner=False)
+def app_version():
+    """The version the API reports. Errors are not cached."""
+    return api_client.get_version()
+
+
+try:
+    st.sidebar.caption(f"Version {app_version()}")
+except api_client.ApiError:
+    pass
 
 pg.run()

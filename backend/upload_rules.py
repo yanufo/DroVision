@@ -1,4 +1,10 @@
-"""The rules uploaded files must follow. The only place they are written down.
+"""The rules a new report's fields and files must follow.
+
+Every rule that can be decided from the request alone is written down here;
+backend/api and the services take them from this module. Checks that need the
+database or the disk (duplicate names, an incomplete upload) are in the
+services, and the drone models allowed come from the database
+(backend/validation.py).
 
 Everything here is decided from file names, sizes and, on upload, the first
 bytes of each file, without opening a file itself. What is inside the images
@@ -43,6 +49,12 @@ DJI_NUMBERED = {"DJI M4T", "DJI M4TD"}
 
 ROW_FILE_TYPES = {"video": (".mp4",), "srt": (".srt",)}
 
+# Right-of-Way fields. The UAV ID is text, so that leading zeros survive in
+# the filename.
+UAV_ID_PATTERN = r"[0-9]{1,9}"
+SAFE_CLEARANCE_MIN = 0
+SAFE_CLEARANCE_MAX = 200   # metres; also a CHECK in the database schema
+
 # Shared by both inspection types: the name becomes a folder or file name.
 REPORT_NAME_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}"
 
@@ -50,7 +62,12 @@ MAX_FILENAME_BYTES = 200
 
 
 def solar_file_types(dataset, drone_model):
-    """The extensions a dataset accepts for a drone model, e.g. (".jpg", ".jpeg")."""
+    """The extensions a dataset accepts for a drone model, e.g. (".jpg", ".jpeg").
+
+    Every drone model offered for Solar takes JPEG in every dataset today. A
+    model with other types (DrN-25: .bin and .xml in thermal_ir) is added
+    here; the API already reports the types per model and dataset.
+    """
     return JPEG
 
 
@@ -117,6 +134,22 @@ def report_name_problems(report_name):
             "report_name",
             "The report name may only contain letters, digits, '_' and '-', "
             "and must start with a letter or digit (at most 100 characters).",
+        )]
+    return []
+
+
+def uav_id_problems(uav_id):
+    if uav_id and not re.fullmatch(UAV_ID_PATTERN, uav_id):
+        return [problem("uav_id", "The UAV ID may only contain digits (at most 9).")]
+    return []
+
+
+def safe_clearance_problems(clearance):
+    if clearance is not None and not SAFE_CLEARANCE_MIN <= clearance <= SAFE_CLEARANCE_MAX:
+        return [problem(
+            "safe_clearance",
+            f"The Safe Clearance Distance must be {SAFE_CLEARANCE_MIN} to "
+            f"{SAFE_CLEARANCE_MAX} m.",
         )]
     return []
 

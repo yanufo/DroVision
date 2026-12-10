@@ -9,6 +9,12 @@ Order = Literal["asc", "desc"]
 RowStatus = Literal["Queued", "Processing", "Completed", "Failed"]
 SolarStatus = Literal["Uploading", "Queued", "Processing", "Completed", "Failed"]
 InspectionType = Literal["row", "solar"]
+# The keys of upload_rules.SOLAR_DATASETS
+SolarDataset = Literal["mapping", "thermal_eo", "thermal_ir"]
+
+
+# Leading and trailing spaces removed; the service's checks say what is wrong.
+Stripped = Annotated[str, StringConstraints(strip_whitespace=True)]
 
 
 def text(max_length):
@@ -38,7 +44,7 @@ class CreatedReport(BaseModel):
 
 class ReportStatus(BaseModel):
     id: int
-    status: str
+    status: RowStatus | SolarStatus
 
 
 class RowReport(BaseModel):
@@ -166,7 +172,7 @@ class SolarCheck(BaseModel):
     inspection_site: str = ""
     uav_id: str = ""
     inspection_datetime: NaiveDatetime | None = None
-    files: dict[Literal["mapping", "thermal_eo", "thermal_ir"], list[FileInfo]] = Field(
+    files: dict[SolarDataset, list[FileInfo]] = Field(
         default={},
         description="The files about to be sent, per dataset.",
     )
@@ -176,7 +182,7 @@ class SolarCheck(BaseModel):
         "out of `files` keep their uploaded files, which are checked instead.",
     )
     locations: dict[
-        Literal["mapping", "thermal_eo", "thermal_ir"],
+        SolarDataset,
         list[tuple[Latitude, Longitude] | None],
     ] = Field(
         default={},
@@ -223,6 +229,9 @@ class UploadLimits(BaseModel):
     solar_max_folder_size: int = Field(
         description="Bytes a Solar dataset may hold in total.",
     )
+    solar_datasets: dict[SolarDataset, str] = Field(
+        description="Dataset -> label to show, in the order of the form.",
+    )
     solar_file_types: dict[str, dict[str, list[str]]] = Field(
         description="Drone model -> dataset -> accepted extensions, e.g. `.jpg`.",
     )
@@ -231,6 +240,12 @@ class UploadLimits(BaseModel):
     )
     report_name_pattern: str = Field(
         description="Regular expression a report name must match in full.",
+    )
+    uav_id_pattern: str = Field(
+        description="Regular expression a Right-of-Way UAV ID must match in full.",
+    )
+    safe_clearance_range: tuple[int, int] = Field(
+        description="Lowest and highest Right-of-Way safe clearance distance, in metres.",
     )
 
 

@@ -27,15 +27,12 @@ from frontend.components.storage_check import (
 from frontend.components.upload_check import (
     check_failed,
     check_row,
+    form_settings,
     picker_types,
     show_problems,
     types_text,
-    upload_limits,
 )
 from frontend.paths import IMAGES_DIR
-
-# If the server cannot say; the check will then report the problem.
-DEFAULT_FILE_TYPES = {"video": [".mp4"], "srt": [".srt"]}
 
 # Streamlit has no option for the texts of a file picker, so CSS replaces
 # "Upload" on the button and hides Streamlit's limit line: the caption under
@@ -64,10 +61,7 @@ def max_file_size_text():
 
 
 def file_types():
-    try:
-        return upload_limits()["row_file_types"]
-    except ApiError:
-        return DEFAULT_FILE_TYPES
+    return form_settings()["row_file_types"]
 
 
 def file_picker(label, types, key):
@@ -223,10 +217,11 @@ def new_row_report_dialog():
                 key=f"uav_{fk}",
             )
 
+            lowest, highest = form_settings()["safe_clearance_range"]
             safe_clearance = st.number_input(
                 "Safe Clearance Distance (m)",
-                min_value=0,
-                max_value=200,
+                min_value=lowest,
+                max_value=highest,
                 value=None,
                 placeholder="0",
                 key=f"sc_{fk}",

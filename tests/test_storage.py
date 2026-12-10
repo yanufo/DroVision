@@ -117,3 +117,6 @@ def test_upload_limits_endpoint(monkeypatch):
     }
     assert body["row_file_types"] == {"video": [".mp4"], "srt": [".srt"]}
     assert body["report_name_pattern"]
+    assert list(body["solar_datasets"]) == ["mapping", "thermal_eo", "thermal_ir"]
+    assert body["uav_id_pattern"] == "[0-9]{1,9}"
+    assert body["safe_clearance_range"] == [0, 200]

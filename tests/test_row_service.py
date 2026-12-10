@@ -6,7 +6,6 @@ from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
-import requests
 
 from backend import config, row_service
 from backend.errors import DuplicateReportError, PipelineError, ValidationError
@@ -115,7 +114,7 @@ def test_delete_removes_only_this_report(env):
 
     row_service.delete_report(1)
 
-    env.airflow.stop_airflow_run.assert_called_once_with(
+    env.airflow.stop_run.assert_called_once_with(
         dag_id="EGATWorkflowPipeline", dag_run_id="run-1"
     )
     env.queries.delete_report.assert_called_once_with(1)
@@ -135,17 +134,17 @@ def test_delete_looks_up_an_unrecorded_run(env, status, found, stopped):
     row_service.delete_report(1)
 
     if stopped:
-        env.airflow.stop_airflow_run.assert_called_once_with(
+        env.airflow.stop_run.assert_called_once_with(
             dag_id="EGATWorkflowPipeline", dag_run_id=stopped
         )
     else:
-        env.airflow.stop_airflow_run.assert_not_called()
+        env.airflow.stop_run.assert_not_called()
     env.queries.delete_report.assert_called_once_with(1)
 
 
 def test_delete_fails_when_airflow_is_unreachable(env):
     env.queries.get_report_by_id.return_value = stored(status="Processing")
-    env.sync.find_run.side_effect = requests.ConnectionError("down")
+    env.sync.find_run.side_effect = PipelineError("down")
 
     with pytest.raises(PipelineError):
         row_service.delete_report(1)

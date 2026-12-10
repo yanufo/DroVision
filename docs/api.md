@@ -26,6 +26,8 @@ Every error has the same form. `code` is stable; `detail` can be shown to users.
 | 409 | `duplicate_report` | The report already exists |
 | 409 | `invalid_state` | Not possible in the current status |
 | 502 | `pipeline_error` | Airflow refused the request or was unreachable |
+| 507 | `insufficient_storage` | Saving the upload would leave less than 1 GB free on the disk; nothing was saved |
+| other 4xx/5xx | `http_error` | Raised by the web framework itself, e.g. `405` for a wrong method |
 | 500 | `internal_error` | Unexpected; see the API log |
 
 | Status | Meaning |
@@ -40,12 +42,12 @@ Every error has the same form. `code` is stable; `detail` can be shown to users.
 
 The API decides; a client only shows. Any UI (the Streamlit app is a prototype) needs only these requests, and none of the rules:
 
-1. **Set up the form** with `GET /drone-models` and `GET /upload-limits` (file types for the pickers, size limit, report name pattern for a hint).
+1. **Set up the form** with `GET /drone-models` and `GET /upload-limits` (Solar dataset labels, file types for the pickers, size limit, report name and UAV ID patterns for hints, safe clearance range).
 2. **Check before sending anything:** `POST /solar/reports/check` or `POST /row/reports/check` with the form as it stands and the names and sizes of the chosen files. Show each problem next to its `field`. Call it as often as you like, for example whenever a folder is chosen.
 3. **Send** only when the check returns no problems: Solar step 1 to 3 below, or the one Right-of-Way request. The same rules run again there, so a client that skips the check gets the same messages, just later.
 4. **Follow the status** with `GET .../statuses?ids=`, and `GET /notifications`.
 
-`GET /storage` estimates whether the disk has room; it is a warning the user may override, not a check. Likewise the Solar check's `warnings` (folders taken in different places) are advice: show them and let the user go ahead.
+`GET /storage` estimates whether the disk has room ([below](#free-disk-space-get-storage)); it is a warning the user may override, not a check. Likewise the Solar check's `warnings` (folders taken in different places) are advice: show them and let the user go ahead.
 
 ## Drone models
 
@@ -56,16 +58,33 @@ The API decides; a client only shows. Any UI (the Streamlit app is a prototype) 
 ```json
 {
   "solar_max_folder_size": 2147483648,
+  "solar_datasets": {
+    "mapping": "Mapping mission: EO images",
+    "thermal_eo": "Thermal mission: EO images",
+    "thermal_ir": "Thermal mission: IR images"
+  },
   "solar_file_types": {
     "DJI M4T": {"mapping": [".jpg", ".jpeg"], "thermal_eo": [".jpg", ".jpeg"], "thermal_ir": [".jpg", ".jpeg"]},
     "DJI M4TD": {"mapping": [".jpg", ".jpeg"], "thermal_eo": [".jpg", ".jpeg"], "thermal_ir": [".jpg", ".jpeg"]}
   },
   "row_file_types": {"video": [".mp4"], "srt": [".srt"]},
-  "report_name_pattern": "[A-Za-z0-9][A-Za-z0-9_-]{0,99}"
+  "report_name_pattern": "[A-Za-z0-9][A-Za-z0-9_-]{0,99}",
+  "uav_id_pattern": "[0-9]{1,9}",
+  "safe_clearance_range": [0, 200]
 }
 ```
 
-For file pickers and hints only. Whether files are acceptable is the check endpoints' to say. The rules are in `backend/upload_rules.py`.
+For setting up inputs and hints only. Whether a report is acceptable is the check endpoints' to say. The rules are in `backend/upload_rules.py`. `solar_file_types` is per drone model so that a model with other file types can be added; today every model takes JPEG.
+
+## Free disk space: `GET /storage`
+
+`GET /storage?inspection_type=solar&mapping=<bytes>&thermal_eo=<bytes>&thermal_ir=<bytes>`, or `inspection_type=row&video=<bytes>&srt=<bytes>`. Sizes left out count as 0.
+
+```json
+{"free": 412316860416, "required": 64424509440, "sufficient": true}
+```
+
+`required` is an estimate: upload size × a factor per dataset (`storage.*_factor` in `config.yml`) + `storage.margin_gb`. `sufficient: false` is a warning the user may override. The upload itself is refused with `507` only if less than 1 GB would be left.
 
 ## Solar
 
@@ -88,7 +107,7 @@ curl -X POST localhost:8000/api/v1/solar/reports/check -H 'Content-Type: applica
 }'
 ```
 
-`200 {"problems": [...]}`, empty when the report can be created, uploaded and submitted:
+`200 {"problems": [...], "warnings": [...]}`; `problems` is empty when the report can be created, uploaded and submitted, `warnings` is empty unless `locations` are sent (below):
 
 ```json
 {"problems": [{
@@ -149,6 +168,7 @@ curl -F files=@DJI_0001.JPG -F files=@DJI_0002.JPG \
 - Only the rules about single files apply here, including that each file really is a JPEG: its first bytes must be `FF D8 FF`, whatever its name. Submit checks the datasets as a whole (duplicates, EO/IR pairs).
 - A dataset may hold at most 2 GB in total (`storage.solar_max_folder_gb` in `config.yml`; `GET /upload-limits` returns it in bytes as `{"solar_max_folder_size": 2147483648}`). A request that would go over it is refused with `400` and nothing of it is saved. Small batches are easier to retry.
 - Names are kept and must be unique within a dataset. Sending a name again replaces the file, so a failed request can be repeated.
+- `507` if saving the files would leave less than 1 GB free; nothing of the request is saved.
 
 ### 3. Submit: `POST /solar/reports/{id}/submit`
 
@@ -218,7 +238,7 @@ curl -X POST localhost:8000/api/v1/row/reports/check -H 'Content-Type: applicati
 }'
 ```
 
-`200 {"problems": [...]}` as for Solar. Every field may be empty or left out. It checks what creating checks, before the video is sent: the report name (format, and not taken), the drone model, a UAV ID of 1 to 9 digits, a safe clearance of 0 to 200, the date/time, an `.mp4` and an `.srt` file, and that no report has the same UAV, time and clearance (`field`: `inspection_datetime`).
+`200 {"problems": [...], "warnings": []}` as for Solar (Right-of-Way has no warnings). Every field may be empty or left out. It checks what creating checks, before the video is sent: the report name (format, and not taken), the drone model, a UAV ID of 1 to 9 digits, a safe clearance of 0 to 200, the date/time, an `.mp4` and an `.srt` file, and that no report has the same UAV, time and clearance (`field`: `inspection_datetime`).
 
 ### Create: `POST /row/reports`
 
@@ -230,7 +250,7 @@ curl -F report_name=line_north -F drone_model=DrN-25 \
      -F video=@flight.mp4 -F srt=@flight.srt localhost:8000/api/v1/row/reports
 ```
 
-`201 {"id": 1}`. `report_name` is unique and may only contain letters, digits, `_` and `-`; it is only displayed for now. The pipeline names the files `<uav_id>_<date>_<time>_<clearance>` (`filename`). `uav_id` has 1 to 9 digits; `safe_clearance` is 0 to 200 metres. A taken report name, or the same UAV, time and clearance again, gives `409`.
+`201 {"id": 1}`. `report_name` is unique and may only contain letters, digits, `_` and `-`; it is only displayed for now. The pipeline names the files `<uav_id>_<date>_<time>_<clearance>` (`filename`). `uav_id` has 1 to 9 digits; `safe_clearance` is 0 to 200 metres. A taken report name, or the same UAV, time and clearance again, gives `409`. `507` if saving the files would leave less than 1 GB free.
 
 ### Read, download, delete
 
@@ -292,4 +312,4 @@ A notification is added when a report becomes `Completed` or `Failed`. There are
 
 ## Health
 
-`GET /health` (without `/api/v1`) returns `{"status": "ok"}`.
+`GET /health` (without `/api/v1`) returns `{"status": "ok", "version": "<application version>"}`.

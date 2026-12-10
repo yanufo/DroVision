@@ -11,7 +11,6 @@ WORKDIR /build
 
 RUN apt-get update && apt-get install -y \
     build-essential \
-    curl \
     patchelf \
     && rm -rf /var/lib/apt/lists/*
 
@@ -58,6 +57,8 @@ RUN set -e; \
 # =========================
 FROM mysql:8.0 AS mysql-db
 
+# Plain MySQL under this project's own image name (drovision-mysql), so that
+# `docker save` exports it together with the app for an offline site.
 # The schema is created by database/migrations when the API starts.
 # MYSQL_DATABASE (config/.env) creates the empty database and its user.
 
@@ -77,9 +78,9 @@ WORKDIR /app
 
 ENV PYTHONPATH=/app
 
-RUN apt-get update && apt-get install -y \
+# curl: the healthchecks here and in docker-compose.yml
+RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
-    default-mysql-client \
     && rm -rf /var/lib/apt/lists/*
 
 
@@ -116,12 +117,12 @@ COPY --from=builder /build/.streamlit /app/.streamlit
 
 
 # =========================
-# Runtime Configuration Files (uncompiled - mounted via docker-compose)
+# Runtime configuration (not in the image)
 # =========================
-# The following files are NOT included in this image:
-# - config.yml: Application configuration paths
-# - .env: Environment variables (DB credentials, API URLs)
-# These are mounted at runtime to allow on-site modification without rebuild
+# docker-compose.yml supplies it to the API container, so it can be changed
+# on site without a rebuild:
+# - config/config.yml: mounted read-only at /app/config/config.yml
+# - config/.env: passed as environment variables (env_file)
 
 
 # =========================

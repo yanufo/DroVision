@@ -6,11 +6,6 @@ from frontend import api_client
 from frontend.api_client import ApiError
 
 
-def format_mmss(seconds: int) -> str:
-    m, s = divmod(int(seconds), 60)
-    return f"{m:02d}:{s:02d}"
-
-
 def inject_preview_drawer_css():
 
     st.markdown(
@@ -104,20 +99,6 @@ def video_player(video_bytes):
 
         </video>
 
-        <script>
-
-        function seekVideo(seconds) {{
-
-            const video =
-                document.getElementById("videoPlayer");
-
-            video.currentTime = seconds;
-            video.play();
-
-        }}
-
-        </script>
-
     </body>
 
     </html>
@@ -208,12 +189,12 @@ def preview_dialog(report_id):
             video_player(video_bytes)
 
             st.download_button(
-                "⬇ Download video",
+                "⬇ Download debug video",
                 data=video_bytes,
-                file_name=report["filename"] + ".mp4",
+                file_name=report["filename"] + "_debug.mp4",
                 mime="video/mp4",
-                key=f"dl__bug_video_{report_id}",
+                key=f"dl_debug_video_{report_id}",
             )
 
         else:
-            st.warning("Processed video file not found.")
+            st.warning("Debug video file not found.")

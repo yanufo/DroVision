@@ -11,17 +11,37 @@ Streamlit (frontend/) ──HTTP──> FastAPI (backend/) ──> MySQL (databa
 - **Backend**: validation, files, database, pipeline triggering and status tracking.
 - **Airflow DAGs**: all preprocessing, AI and report generation. They live outside this repository.
 
+## Layers
+
+| Layer | Modules | Responsibility |
+|---|---|---|
+| UI | `frontend/` | Pages, forms, tables. Talks to the backend only through `frontend/api_client.py` |
+| HTTP | `backend/api/` | Endpoints and request/response schemas (`schemas.py`, the contract). Translates between HTTP and the services; no logic of its own |
+| Services | `row_service.py`, `solar_service.py`, `reference_service.py`, `notification_service.py` | What an endpoint does: check, store, trigger, delete |
+| Rules | `upload_rules.py`, `validation.py` | `upload_rules.py`: every rule decided from the request alone. `validation.py`: the rules that need the database's drone model list |
+| Status tracking | `status_sync.py`, `solar_status_sync.py`, `row_status_sync.py`, `failure_messages.py` | A thread in the API process that follows the runs in Airflow (see the workflows below) |
+| Infrastructure | `storage.py`, `image_gps.py`, `airflow.py`, `config.py`, `errors.py` | Files on disk (all paths are built in `storage.py`), GPS positions read from uploaded images, the Airflow REST client (the only user of `requests`; its failures become `PipelineError`), settings, error types |
+| Database | `database/` | Connection, migrations and one query module per table group. Reads its own `DB_*` settings, because it may not import the backend |
+
+`tests/test_layers.py` enforces the import rules: the frontend imports neither the backend nor the database, the backend never imports the frontend or Streamlit, the database imports neither, endpoints never import the database, only `backend/airflow.py` imports `requests`, and `scripts/` stands alone.
+
+### Networking
+
+The API container joins Airflow's Docker network (`AIRFLOW_NETWORK`, default `airflow_default`) and calls `http://airflow-webserver:8080`. Airflow must be started first. All three containers also share `airflow-network`, which `scripts/deploy.sh` creates if it is missing.
+
 ## Who checks what
 
 Each rule has one owner.
 
 | Layer | Owns | Rule of thumb |
 |---|---|---|
-| Frontend | The form, progress and messages. It asks the backend (`/upload-limits` for its pickers, `/check` for problems) and shows the answers | Decides nothing about validity, so a new UI copies no rules ([docs/api.md, "Building a client"](api.md#building-a-client)) |
-| Backend | Every rule that needs only the request, file names and sizes (and, on upload, each file's first bytes, to be sure a `.jpg` is a JPEG), the database or the disk: fields, report name, drone model, file types, pairing, counts, sizes, duplicates, report state, completeness. All in `backend/upload_rules.py`, run by `/check`, on upload and on submit | If it can be decided without opening a file, the backend decides it, before anything is sent |
+| Frontend | The form, progress and messages. It asks the backend (`/upload-limits` for dataset labels, file types, size limit and field ranges; `/check` for problems) and shows the answers. It knows only the API's vocabulary: dataset keys and statuses | Decides nothing about validity, so a new UI copies no rules ([docs/api.md, "Building a client"](api.md#building-a-client)) |
+| Backend | Every rule that needs only the request, file names and sizes (and, on upload, each file's first bytes, to be sure a `.jpg` is a JPEG), the database or the disk: fields, report name, drone model, file types, pairing, counts, sizes, duplicates, report state, completeness. Rules decided from the request alone are in `backend/upload_rules.py`; duplicates, report state and completeness need the database or disk and are checked in the services. All run in `/check`, on upload and on submit | If it can be decided without opening a file, the backend decides it, before anything is sent |
 | Pipeline | What is in the files: decoding, ODX, temperatures, AI, the report. Sorting the handed-over folders into the layout it works with | It checks its input again as a guard, in the Airflow log; a folder the backend made never fails those checks |
 
-Two things only warn, and the user may continue: low disk space (`GET /storage`) and Solar folders taken in different places (the Solar check's `warnings`). On upload the backend refuses only when the disk would nearly fill.
+Two things only warn, and the user may continue: low disk space (`GET /storage`) and Solar folders taken in different places (the Solar check's `warnings`, from the images' GPS positions read by `backend/image_gps.py`). On upload the backend refuses only when the disk would nearly fill.
+
+**Disk space estimate** (`backend/storage.py`): upload size × a factor per dataset (`storage.solar_mapping_factor`, `solar_thermal_factor`, `row_factor` in `config.yml`) + `storage.margin_gb`. An upload is refused (507) only if less than 1 GB would be left after saving it.
 
 ### Solar handover
 
@@ -42,22 +62,19 @@ The rules are written twice, in `backend/upload_rules.py` and in the pipeline's 
 ### Right-of-Way handover
 
 `<uav>_<YYYY-MM-DD>_<HHMMSS>_<clearance>.mp4` and `.srt` in `directories.input`, then `.dropbox` with the same name. The pipeline image is not in this repository; what it checks inside the files is not known here.
-- **Networking**: the API container joins Airflow's Docker network (`AIRFLOW_NETWORK`, default `airflow_default`) and calls `http://airflow-webserver:8080`. Airflow must be started first.
-
-`tests/test_layers.py` fails if the frontend imports the backend, or the backend imports Streamlit.
 
 ## Right-of-Way workflow
 
 1. The API inserts a report (`inspection_reports` + `row_report_details`) with status `Queued`. The user enters a report name and a drone model; the report name is only displayed. The pipeline still works with the generated filename below, kept in `row_report_details.pipeline_filename`. That filename is unique, so UAV ID, inspection date/time and clearance together are unique.
 2. It saves `<uav>_<YYYY-MM-DD>_<HHMMSS>_<clearance>.mp4` and `.srt` in `directories.input`.
 3. It creates an empty `.dropbox` file with the same name. **This starts `EGATWorkflowPipeline`** (through a trigger outside this repository), so it always comes last.
-4. `backend/status_sync.py` follows the run and writes `status`, `pipeline_run_id`, `error_message` and `report_outputs`. The DAG does not touch MySQL.
+4. `backend/row_status_sync.py` follows the run and writes `status`, `pipeline_run_id`, `error_message` and `report_outputs`. The DAG does not touch MySQL.
 
 If saving fails, the row and the files are removed.
 
 ### Right-of-Way status
 
-The same thread as for Solar (`backend/row_status_sync.py`, every `STATUS_SYNC_SECONDS`) checks reports that are `Queued` or `Processing`. The DAG needs no changes.
+`backend/row_status_sync.py`, run by the status thread (`backend/status_sync.py`) every `STATUS_SYNC_SECONDS` (default 15), checks reports that are `Queued` or `Processing`. The DAG (`ROW_DAG_ID`, default `EGATWorkflowPipeline`) needs no changes.
 
 The application does not start the run, so it finds it in Airflow by `conf.InspectionSubfolder` (`<filename>` or `<filename>.dropbox`). Runs from before the report was created are ignored: they belong to an earlier report with the same name. Once found, its run ID is stored in `pipeline_run_id` and asked for directly.
 
@@ -89,7 +106,7 @@ The folder is laid out as in [Solar handover](#solar-handover); the pipeline add
 
 ### Solar status
 
-The pipeline has two DAGs, so success of the first does not mean the report is complete. A thread in the API process (`backend/status_sync.py`) checks unfinished reports every 15 seconds. The DAGs need no changes.
+The pipeline has two DAGs, so success of the first does not mean the report is complete. `backend/solar_status_sync.py`, run by the status thread (`backend/status_sync.py`) every `STATUS_SYNC_SECONDS` (default 15), checks unfinished reports. The DAGs need no changes.
 
 | Airflow | Report |
 |---|---|
@@ -153,6 +170,7 @@ A foreign key from `inspection_reports (inspection_type, drone_model_id)` to `in
 ## Adding an inspection type
 
 1. A migration that adds the type to `inspection_types`, its allowed drone models, and a `<type>_report_details` table. Outputs go in `report_outputs`.
-2. `database/<type>_queries.py` (using `database/report_queries.py`) and `backend/<type>_service.py`.
+2. `database/<type>_queries.py` (using `database/report_queries.py`), `backend/<type>_service.py`, and the type's rules in `backend/upload_rules.py`.
 3. `backend/api/<type>.py`, registered in `backend/api/main.py`.
-4. Functions in `frontend/api_client.py` and a page.
+4. `backend/<type>_status_sync.py` with a `sync_once()`, added to `SYNCS` in `backend/status_sync.py`.
+5. Functions in `frontend/api_client.py` and a page.

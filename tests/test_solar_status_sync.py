@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import config, failure_messages, status_sync
+from backend import config, failure_messages, solar_status_sync
 from tests.fakes import FakeSolarQueries
 
 TRIGGERED = datetime(2026, 1, 2, 3, 0, tzinfo=timezone.utc)
@@ -35,7 +35,7 @@ class FakeAirflow:
 @pytest.fixture
 def airflow(tmp_path, monkeypatch):
     fake = FakeAirflow()
-    monkeypatch.setattr(status_sync, "airflow", fake)
+    monkeypatch.setattr(solar_status_sync, "airflow", fake)
     monkeypatch.setattr(failure_messages, "airflow", fake)
     monkeypatch.setattr(config, "FAILURE_MESSAGES", {
         config.SOLAR_PREPROCESSING_DAG_ID: {"read_images": "Check the images."},
@@ -70,7 +70,7 @@ def evaluate(after):
         "pipeline_run_id": "run-1",
         "triggered_at": TRIGGERED.replace(tzinfo=None),
     }
-    return status_sync.evaluate(report, TRIGGERED + after)
+    return solar_status_sync.evaluate(report, TRIGGERED + after)
 
 
 MINUTE = timedelta(minutes=1)
@@ -146,7 +146,7 @@ def test_old_or_empty_html_is_ignored(airflow):
 @pytest.fixture
 def db(monkeypatch):
     db = FakeSolarQueries()
-    monkeypatch.setattr(status_sync, "queries", db)
+    monkeypatch.setattr(solar_status_sync, "queries", db)
     db.create_report(report_name=NAME)
     db.claim_for_processing(1, "run-1", TRIGGERED.replace(tzinfo=None))
     return db
@@ -155,7 +155,7 @@ def db(monkeypatch):
 def test_sync_updates_the_database(airflow, db):
     airflow.first = run("failed")
     airflow.failed_tasks = [{"task_id": "read_images"}]
-    status_sync.sync_once()
+    solar_status_sync.sync_once()
 
     assert db.rows[1]["status"] == "Failed"
     assert db.rows[1]["error_message"] == "Check the images."
@@ -178,6 +178,6 @@ def test_failure_without_a_known_task(airflow):
 
 def test_unreachable_airflow_changes_nothing(airflow, db):
     airflow.first = ConnectionError("down")
-    status_sync.sync_once()
+    solar_status_sync.sync_once()
 
     assert db.rows[1]["status"] == "Queued"

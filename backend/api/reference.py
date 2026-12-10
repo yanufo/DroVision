@@ -4,9 +4,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from backend import config, storage, upload_rules
+from backend import reference_service
 from backend.api.schemas import InspectionType, StorageEstimate, UploadLimits
-from database import reference_queries
 
 router = APIRouter(tags=["Reference"])
 
@@ -16,7 +15,7 @@ Size = Annotated[int, Query(ge=0, description="Bytes")]
 @router.get("/drone-models", response_model=list[str])
 def list_drone_models(inspection_type: Annotated[InspectionType, Query()]):
     """The drone models that may be chosen for an inspection type."""
-    return reference_queries.get_drone_models(inspection_type)
+    return reference_service.drone_models(inspection_type)
 
 
 @router.get("/upload-limits", response_model=UploadLimits)
@@ -27,16 +26,7 @@ def upload_limits():
     acceptable is for `POST /solar/reports/check` and `POST /row/reports/check`
     to say.
     """
-    return {
-        "solar_max_folder_size": config.SOLAR_MAX_FOLDER_BYTES,
-        "solar_file_types": upload_rules.all_solar_file_types(
-            reference_queries.get_drone_models("solar")
-        ),
-        "row_file_types": {
-            kind: list(types) for kind, types in upload_rules.ROW_FILE_TYPES.items()
-        },
-        "report_name_pattern": upload_rules.REPORT_NAME_PATTERN,
-    }
+    return reference_service.upload_limits()
 
 
 @router.get("/storage", response_model=StorageEstimate)
@@ -53,14 +43,11 @@ def estimate_storage(
     Solar uses mapping, thermal_eo and thermal_ir; Right-of-Way uses video and srt.
     Only an estimate: processing creates many intermediate files.
     """
-
-    if inspection_type == "solar":
-        path = config.SOLAR_DIR
-        required = storage.estimate_solar(mapping, thermal_eo, thermal_ir)
-    else:
-        path = config.INPUT_DIR
-        required = storage.estimate_row(video, srt)
-
-    free = storage.free_bytes(path)
-
-    return {"free": free, "required": required, "sufficient": free >= required}
+    return reference_service.estimate_storage(
+        inspection_type,
+        mapping=mapping,
+        thermal_eo=thermal_eo,
+        thermal_ir=thermal_ir,
+        video=video,
+        srt=srt,
+    )

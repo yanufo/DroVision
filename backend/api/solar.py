@@ -17,6 +17,7 @@ from backend.api.schemas import (
     ReportStatus,
     SolarArchiveRequest,
     SolarCheck,
+    SolarDataset,
     SolarFiles,
     SolarReport,
     SolarStatus,
@@ -26,8 +27,6 @@ from backend.api.schemas import (
 from backend.errors import NotFoundError
 
 router = APIRouter(prefix="/solar/reports", tags=["Solar"])
-
-Dataset = Literal["mapping", "thermal_eo", "thermal_ir"]
 
 SolarSort = Literal[
     "created",
@@ -163,7 +162,7 @@ def get_files(report_id: int):
     status_code=204,
     responses=errors(404, 409),
 )
-def clear_dataset(report_id: int, dataset: Dataset):
+def clear_dataset(report_id: int, dataset: SolarDataset):
     """Delete the images of one dataset, to send others in their place.
 
     Only before submitting or when the report is `Failed`.
@@ -178,7 +177,7 @@ def clear_dataset(report_id: int, dataset: Dataset):
 )
 def upload_files(
     report_id: int,
-    dataset: Dataset,
+    dataset: SolarDataset,
     files: Annotated[
         list[UploadFile],
         File(description="JPEG images; at most 1000 per request"),

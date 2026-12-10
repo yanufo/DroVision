@@ -83,8 +83,10 @@ services:
     env_file:
       - ./config/.env
 
+    # For database tools on this machine only; the API connects through the
+    # Docker network (DB_HOST=drovision-mysql, DB_PORT=3306).
     ports:
-      - "3307:3306"
+      - "127.0.0.1:3307:3306"
 
     healthcheck:
       test: ["CMD-SHELL", "MYSQL_PWD=\"$${MYSQL_ROOT_PASSWORD}\" mysql -h 127.0.0.1 -u root -e 'SELECT 1' --silent"]

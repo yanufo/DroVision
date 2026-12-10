@@ -7,17 +7,10 @@ The pipeline still works with the generated filename (make_filename). The
 report name entered by the user is only displayed for now.
 """
 
-import re
 from datetime import datetime
 
-import requests
-
 from backend import airflow, config, row_status_sync, storage, upload_rules, validation
-from backend.errors import (
-    DuplicateReportError,
-    NotFoundError,
-    PipelineError,
-)
+from backend.errors import DuplicateReportError, NotFoundError
 from database import row_queries as queries
 
 INSPECTION_TYPE = "row"
@@ -26,9 +19,6 @@ INSPECTION_TYPE = "row"
 # ==================================================
 # READ
 # ==================================================
-
-OUTPUT_EXTENSIONS = {"report": "html", "video": "mp4"}
-
 
 def list_reports(**filters):
     """filters are the arguments of row_queries.get_reports()."""
@@ -69,8 +59,6 @@ def make_filename(
     return f"{uav_id}_{date_str}_{time_str}_{safe_clearance}"
 
 
-UAV_ID_PATTERN = re.compile(r"[0-9]{1,9}")
-
 REQUIRED = {
     "uav_id": "Please enter a UAV ID (digits only).",
     "safe_clearance": "Please enter the Safe Clearance Distance.",
@@ -87,23 +75,14 @@ def _problems(details, filenames):
     safe_clearance, any of them empty. filenames: {"video", "srt"} -> name or None.
     """
 
-    problems = validation.report_name_problems(details.get("report_name") or "")
+    problems = upload_rules.report_name_problems(details.get("report_name") or "")
     problems += validation.drone_model_problems(
         INSPECTION_TYPE, details.get("drone_model") or ""
     )
     problems += upload_rules.required_problems(details, REQUIRED)
 
-    uav_id = details.get("uav_id")
-    if uav_id and not UAV_ID_PATTERN.fullmatch(uav_id):
-        problems.append(upload_rules.problem(
-            "uav_id", "The UAV ID may only contain digits (at most 9)."
-        ))
-
-    clearance = details.get("safe_clearance")
-    if clearance is not None and not 0 <= clearance <= 200:
-        problems.append(upload_rules.problem(
-            "safe_clearance", "The Safe Clearance Distance must be 0 to 200 m."
-        ))
+    problems += upload_rules.uav_id_problems(details.get("uav_id"))
+    problems += upload_rules.safe_clearance_problems(details.get("safe_clearance"))
 
     for kind, label in FILE_LABELS.items():
         name = filenames.get(kind)
@@ -227,10 +206,7 @@ def delete_report(report_id):
     run_id = report["pipeline_run_id"] or _find_unrecorded_run(report)
 
     if run_id:
-        airflow.stop_airflow_run(
-            dag_id=config.AIRFLOW_DAG_ID,
-            dag_run_id=run_id,
-        )
+        airflow.stop_run(dag_id=config.ROW_DAG_ID, dag_run_id=run_id)
 
     queries.delete_report(report_id)
 
@@ -239,16 +215,15 @@ def delete_report(report_id):
 
 
 def _find_unrecorded_run(report):
-    """The run of an unfinished report whose run ID is not stored yet, or None."""
+    """The run of an unfinished report whose run ID is not stored yet, or None.
+
+    Raises PipelineError if Airflow cannot be asked.
+    """
 
     if report["status"] not in ("Queued", "Processing"):
         return None
 
-    try:
-        run = row_status_sync.find_run(report["filename"], report["created_at"])
-    except requests.RequestException as error:
-        raise PipelineError("Could not reach Airflow to stop the run.") from error
-
+    run = row_status_sync.find_run(report["filename"], report["created_at"])
     return run["dag_run_id"] if run else None
 
 
@@ -263,10 +238,8 @@ def find_report_file(report, kind):
     """
     path = storage.find_file(report[f"{kind}_path"])
 
-    if path is None and kind in OUTPUT_EXTENSIONS:
-        path = storage.find_file(
-            config.OUTPUT_DIR / f"{report['filename']}.{OUTPUT_EXTENSIONS[kind]}"
-        )
+    if path is None and kind in storage.ROW_OUTPUT_EXTENSIONS:
+        path = storage.find_file(storage.row_output_path(report["filename"], kind))
 
     if path is None and kind == "debug":
         path = storage.find_row_debug_video(report["filename"])
@@ -286,7 +259,7 @@ def build_zip(report_ids, kinds):
         report = get_report(report_id)
 
         for kind in kinds:
-            name = f"{report['filename']}.{OUTPUT_EXTENSIONS[kind]}"
+            name = storage.row_output_path(report["filename"], kind).name
             path = find_report_file(report, kind)
 
             if path is None:

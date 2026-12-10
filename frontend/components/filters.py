@@ -2,6 +2,10 @@
 
 import streamlit as st
 
+from frontend.api_client import ApiError
+from frontend.components.upload_check import upload_limits
+
+# The API's report statuses (docs/api.md), in the order they are offered.
 STATUS_OPTIONS = ["Queued", "Processing", "Failed", "Completed"]
 
 ROW_SORT = {
@@ -25,7 +29,12 @@ SOLAR_SORT = {
     "Status": "status",
 }
 
-FULL_CLEARANCE = (0, 200)
+def full_clearance():
+    """(lowest, highest) safe clearance distance, from the server, or None."""
+    try:
+        return tuple(upload_limits()["safe_clearance_range"])
+    except ApiError:
+        return None
 
 
 def unique_values(reports, field):
@@ -102,22 +111,28 @@ def render_row_filter(all_reports):
         )
         statuses = f3.multiselect("Status", options=STATUS_OPTIONS, key="row_status")
         dates = f4.date_input("Inspection Date range", value=(), key="row_dates")
-        clearance = f5.slider(
-            "Safe Clearance Distance (m)",
-            min_value=0,
-            max_value=200,
-            value=FULL_CLEARANCE,
-            key="row_clearance",
-        )
 
-        params = render_sorting("row", ROW_SORT, {
+        full = full_clearance()
+        clearance = full
+        if full is not None:
+            clearance = f5.slider(
+                "Safe Clearance Distance (m)",
+                min_value=full[0],
+                max_value=full[1],
+                value=full,
+                key="row_clearance",
+            )
+
+        defaults = {
             "row_search": "",
             "row_drone": [],
             "row_uav": [],
             "row_status": [],
             "row_dates": (),
-            "row_clearance": FULL_CLEARANCE,
-        })
+        }
+        if full is not None:
+            defaults["row_clearance"] = full
+        params = render_sorting("row", ROW_SORT, defaults)
 
     params.update(
         search=search.strip(),
@@ -127,7 +142,7 @@ def render_row_filter(all_reports):
     )
     add_dates(params, dates)
 
-    if clearance != FULL_CLEARANCE:
+    if clearance != full:
         params["clearance_min"], params["clearance_max"] = clearance
 
     return params

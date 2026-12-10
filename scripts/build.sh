@@ -63,8 +63,8 @@ else
     echo "✅ Build complete! Development image (NOT compiled, do not export)."
 fi
 echo ""
-echo "To start the application:"
-echo "  docker compose up -d"
+echo "To start the application (also creates the Docker networks it needs):"
+echo "  ./scripts/deploy.sh start"
 echo ""
 echo "To view logs:"
 echo "  docker compose logs -f"

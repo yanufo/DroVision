@@ -19,6 +19,16 @@ def upload_limits():
     return api_client.get_upload_limits()
 
 
+def form_settings():
+    """upload_limits() for a form. Without them the form cannot be set up,
+    so it is replaced by an error message (st.stop)."""
+    try:
+        return upload_limits()
+    except ApiError as error:
+        st.error(f"The form cannot be shown: {error}")
+        st.stop()
+
+
 def picker_types(file_types):
     """Streamlit file_uploader types, e.g. ["jpg", "xml"], from [".jpg", ".xml"]."""
     return sorted({t.lstrip(".").lower() for t in file_types})

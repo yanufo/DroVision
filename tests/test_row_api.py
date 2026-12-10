@@ -72,7 +72,7 @@ def fake(tmp_path, monkeypatch, report):
 
 
 def test_health():
-    assert client.get("/health").json() == {"status": "ok"}
+    assert client.get("/health").json()["status"] == "ok"
 
 
 def test_list_and_get_hide_file_paths():

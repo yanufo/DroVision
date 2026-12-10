@@ -116,6 +116,15 @@ def delete_input_files(filename):
                 path.unlink()
 
 
+# What Airflow writes to directories.output for a report: <filename>.<extension>
+ROW_OUTPUT_EXTENSIONS = {"report": "html", "video": "mp4"}
+
+
+def row_output_path(filename, kind):
+    """Where the pipeline writes a report's output; kind is "report" or "video"."""
+    return config.OUTPUT_DIR / f"{filename}.{ROW_OUTPUT_EXTENSIONS[kind]}"
+
+
 def delete_output_files(filename):
 
     if config.OUTPUT_DIR.exists() and filename:

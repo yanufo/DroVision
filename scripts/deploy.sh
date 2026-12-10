@@ -92,8 +92,9 @@ case $ACTION in
         check_networks
 
         echo "🧪 Starting in development mode (source mounted, reload on save)..."
-        # --build: the image is only rebuilt when requirements.txt or the
-        # Dockerfile changed; otherwise Docker's cache makes this quick.
+        # --build: dependencies are only reinstalled when requirements.txt or
+        # the Dockerfile changed; otherwise Docker's cache makes this quick.
+        # The image is built uncompiled: run build.sh --release before export.
         docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 
         echo ""

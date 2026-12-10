@@ -319,7 +319,7 @@ def test_failed_trigger_can_be_retried(http, db, outcome):
     FakeResponse(409),
 ])
 def test_unknown_trigger_outcome_stays_queued(http, db, outcome):
-    """status_sync finds out whether the run exists."""
+    """solar_status_sync finds out whether the run exists."""
     create_and_upload()
     http.side_effect = [outcome]
 

@@ -72,7 +72,9 @@ HOST_DRIVE = Path(_storage["host_drive"]) if _storage.get("host_drive") else Non
 AIRFLOW_URL = os.getenv("AIRFLOW_URL") or "http://airflow-webserver:8080"
 AIRFLOW_API_USER = os.getenv("AIRFLOW_API_USER") or "airflow"
 AIRFLOW_API_PASSWORD = os.getenv("AIRFLOW_API_PASSWORD") or "airflow"
-AIRFLOW_DAG_ID = "EGATWorkflowPipeline"
+
+# The Right-of-Way DAG. Started by the .dropbox file, not by this application.
+ROW_DAG_ID = os.getenv("ROW_DAG_ID") or "EGATWorkflowPipeline"
 
 # The DAG that the application triggers for a Solar report.
 SOLAR_PREPROCESSING_DAG_ID = (

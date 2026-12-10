@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from pydantic import NaiveDatetime
 from starlette.background import BackgroundTask
 
-from backend import row_service
+from backend import row_service, upload_rules
 from backend.api.schemas import (
     ArchiveRequest,
     CheckResult,
@@ -18,6 +18,7 @@ from backend.api.schemas import (
     RowCheck,
     RowReport,
     RowStatus,
+    Stripped,
     errors,
 )
 from backend.errors import NotFoundError
@@ -75,15 +76,23 @@ def list_reports(
 )
 def create_report(
     report_name: Annotated[
-        str,
+        Stripped,
         Form(description="Unique. Letters, digits, '_' and '-' only. Display only for now."),
     ],
-    drone_model: Annotated[str, Form(description="One of GET /drone-models?inspection_type=row")],
+    drone_model: Annotated[
+        Stripped, Form(description="One of GET /drone-models?inspection_type=row")
+    ],
     # Text, because leading zeros must survive in the filename.
-    uav_id: Annotated[str, Form(pattern=r"^[0-9]{1,9}$", description="Digits only")],
+    uav_id: Annotated[
+        str, Form(pattern=f"^{upload_rules.UAV_ID_PATTERN}$", description="Digits only")
+    ],
     # Without a timezone: the database stores local time, as entered in the UI.
     inspection_datetime: Annotated[NaiveDatetime, Form()],
-    safe_clearance: Annotated[int, Form(ge=0, le=200, description="Metres")],
+    safe_clearance: Annotated[int, Form(
+        ge=upload_rules.SAFE_CLEARANCE_MIN,
+        le=upload_rules.SAFE_CLEARANCE_MAX,
+        description="Metres",
+    )],
     video: Annotated[UploadFile, File(description="MP4 file")],
     srt: Annotated[UploadFile, File(description="SRT file")],
 ):
@@ -93,8 +102,8 @@ def create_report(
     they make the filename the pipeline works with.
     """
     report_id = row_service.create_report(
-        report_name=report_name.strip(),
-        drone_model=drone_model.strip(),
+        report_name=report_name,
+        drone_model=drone_model,
         uav_id=uav_id,
         inspection_dt=inspection_datetime,
         safe_clearance=safe_clearance,

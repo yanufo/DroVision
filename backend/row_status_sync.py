@@ -1,5 +1,7 @@
 """Keeps the status of Right-of-Way reports in step with Airflow.
 
+Run every few seconds by backend/status_sync.py.
+
 The EGATWorkflowPipeline DAG is started by the .dropbox file, not by this
 application, and does not write to MySQL. Its runs carry the report filename
 (the pipeline filename, not the report name) in conf.InspectionSubfolder, so
@@ -12,6 +14,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from backend import airflow, config, failure_messages, storage
+from backend.airflow import parse_time
 from database import row_queries as queries
 
 logger = logging.getLogger(__name__)
@@ -25,13 +28,6 @@ STATES = {
     "success": "Completed",
     "failed": "Failed",
 }
-
-
-def parse_time(text):
-    """Airflow times are ISO 8601 with an offset. Returns UTC, or None."""
-    if not text:
-        return None
-    return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
 def as_utc(value):
@@ -63,7 +59,7 @@ def find_run(filename, created_at):
     """
     created_at = as_utc(created_at)
 
-    for run in airflow.get_recent_runs(config.AIRFLOW_DAG_ID):
+    for run in airflow.get_recent_runs(config.ROW_DAG_ID):
         if run_filename(run) != filename:
             continue
 
@@ -80,7 +76,7 @@ def evaluate(report, now):
     run_id = report["pipeline_run_id"]
 
     if run_id:
-        run = airflow.get_run(config.AIRFLOW_DAG_ID, run_id)
+        run = airflow.get_run(config.ROW_DAG_ID, run_id)
         if run is None:
             return (
                 "Failed",
@@ -107,19 +103,19 @@ def evaluate(report, now):
     status = STATES.get(run["state"], "Processing")
     error = None
     if status == "Failed":
-        error = failure_messages.explain(config.AIRFLOW_DAG_ID, run["dag_run_id"])
+        error = failure_messages.explain(config.ROW_DAG_ID, run["dag_run_id"])
     return status, run["dag_run_id"], error
 
 
 def save_output_paths(report):
-    """The same paths the modified DAG used to record."""
+    """Record where the pipeline wrote the report's HTML, video and debug video."""
     filename = report["filename"]
     debug = storage.find_row_debug_video(filename)
 
     queries.save_report_files(
         report["id"],
-        str(config.OUTPUT_DIR / f"{filename}.html"),
-        str(config.OUTPUT_DIR / f"{filename}.mp4"),
+        str(storage.row_output_path(filename, "report")),
+        str(storage.row_output_path(filename, "video")),
         str(debug) if debug else None,
     )
 

@@ -1,7 +1,6 @@
 import streamlit as st
 
 from frontend.components.drone_model import display_3d_drone
-# from frontend.components.usagi_model import display_3d_usagi
 
 # ============================================================
 # Choose the inspection type
@@ -29,11 +28,4 @@ with solar_column.container(border=True):
 # ============================================================
 
 display_3d_drone()
-
-
-# ============================================================
-# 3D King Usagi Viewer
-# ============================================================
-
-# display_3d_usagi()
 

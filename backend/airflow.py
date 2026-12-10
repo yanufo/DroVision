@@ -1,4 +1,10 @@
-"""Client for the Airflow 2 REST API (/api/v1)."""
+"""Client for the Airflow 2 REST API (/api/v1).
+
+The only module that talks to Airflow. Every failure to get an answer is
+raised as PipelineError, so callers never see the HTTP library.
+"""
+
+from datetime import datetime, timezone
 
 import requests
 from urllib3.exceptions import NewConnectionError
@@ -19,6 +25,25 @@ def _request(method, path, **kwargs):
     )
 
 
+def _get_json(path, missing_ok=False, **kwargs):
+    """GET a resource. Returns None for 404 if missing_ok. Raises PipelineError."""
+    try:
+        response = _request("GET", path, **kwargs)
+        if missing_ok and response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json()
+    except requests.RequestException as error:
+        raise PipelineError("Could not get an answer from Airflow.") from error
+
+
+def parse_time(text):
+    """Airflow times are ISO 8601 with an offset. Returns UTC, or None."""
+    if not text:
+        return None
+    return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
 def _never_connected(error):
     reason = getattr(error.args[0], "reason", None) if error.args else None
     return (
@@ -27,7 +52,8 @@ def _never_connected(error):
     )
 
 
-def stop_airflow_run(dag_id, dag_run_id):
+def stop_run(dag_id, dag_run_id):
+    """Mark a run as failed, which stops its running tasks."""
     try:
         return _request(
             "PATCH",
@@ -71,24 +97,15 @@ def trigger_run(dag_id, run_id, conf):
 
 def get_run(dag_id, run_id):
     """Return the DAG run as a dict, or None if it does not exist."""
-    response = _request("GET", f"dags/{dag_id}/dagRuns/{run_id}")
-
-    if response.status_code == 404:
-        return None
-
-    response.raise_for_status()
-    return response.json()
+    return _get_json(f"dags/{dag_id}/dagRuns/{run_id}", missing_ok=True)
 
 
 def get_recent_runs(dag_id):
     """Return the latest 100 runs of a DAG, newest first."""
-    response = _request(
-        "GET",
+    return _get_json(
         f"dags/{dag_id}/dagRuns",
         params={"order_by": "-execution_date", "limit": 100},
-    )
-    response.raise_for_status()
-    return response.json()["dag_runs"]
+    )["dag_runs"]
 
 
 def get_failed_tasks(dag_id, run_id):
@@ -97,10 +114,9 @@ def get_failed_tasks(dag_id, run_id):
     Tasks that only failed because an earlier one did (upstream_failed) are
     left out: they are not the cause.
     """
-    response = _request("GET", f"dags/{dag_id}/dagRuns/{run_id}/taskInstances")
-    response.raise_for_status()
+    tasks = _get_json(f"dags/{dag_id}/dagRuns/{run_id}/taskInstances")["task_instances"]
     failed = [
-        task for task in response.json()["task_instances"]
+        task for task in tasks
         if task.get("state") == "failed"
     ]
     return sorted(failed, key=lambda task: task.get("end_date") or "")

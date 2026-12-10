@@ -40,7 +40,6 @@ tests/
 docs/
 
 # Build artifacts (will be generated fresh)
-*.so
 *.nuitka
 
 # Other compose files

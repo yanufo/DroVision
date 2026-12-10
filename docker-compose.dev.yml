@@ -1,7 +1,8 @@
 # Development only, merged on top of docker-compose.yml by:
 #   ./scripts/deploy.sh dev
 # The source folders are mounted over the image's code and reload on save, so
-# code changes need no rebuild (only a requirements.txt change does).
+# code changes need no rebuild (only a requirements.txt or Dockerfile change
+# does; deploy.sh dev builds every time, which Docker's cache makes quick).
 # Not part of a deployment: copy only docker-compose.yml to the site.
 
 services:

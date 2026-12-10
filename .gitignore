@@ -1,3 +1,6 @@
+# Blender backups
+*.blend1
+
 # Ignore all tar files
 *.tar
 

@@ -25,6 +25,9 @@ logging.basicConfig(level=logging.INFO)
 # Logs several lines for every connection otherwise.
 logging.getLogger("mysql.connector").setLevel(logging.WARNING)
 
+# The application's version, shown in the UI (from GET /health) and the API docs.
+VERSION = "0.2.0"
+
 STATUS_CODES = {
     errors.ValidationError: 400,
     errors.NotFoundError: 404,
@@ -44,7 +47,7 @@ async def lifespan(app):
 
 app = FastAPI(
     title="DroVision API",
-    version="1.0.0",
+    version=VERSION,
     description="Submit drone inspections, follow their processing and read the reports.",
     lifespan=lifespan,
     responses={422: {"model": ErrorResponse, "description": "Invalid parameters"}},
@@ -89,7 +92,7 @@ def handle_unexpected_error(request, error):
 
 @app.get("/health", tags=["Health"])
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "version": VERSION}
 
 
 app.include_router(row.router, prefix="/api/v1")

@@ -5,6 +5,8 @@ It decides nothing itself: the server says which files the pickers take
 video is sent. See docs/api.md, "Right-of-Way".
 """
 
+from datetime import timedelta
+
 import streamlit as st
 
 from frontend import api_client
@@ -18,6 +20,8 @@ from frontend.components.confirm import (
     when,
 )
 from frontend.components.drone_select import drone_model_select
+from frontend.components.gps import video_created
+from frontend.components.prefill import prefill_datetime
 from frontend.components.storage_check import (
     check_storage_again,
     format_size,
@@ -235,11 +239,19 @@ def new_row_report_dialog():
 
         with col2:
 
+            filled = prefill_datetime(
+                f"dt_{fk}",
+                uploaded_video and video_created(uploaded_video, f"video_time_{fk}"),
+            )
             inspection_dt = st.datetime_input(
                 "Inspection Date Time",
-                value=None,
                 key=f"dt_{fk}",
+                step=timedelta(minutes=1),
             )
+            if filled:
+                st.caption(
+                    "Filled in from the video's recording time. Change it if needed."
+                )
 
     # Checked when Next is clicked and on every run of the review, so
     # nothing that changed since (a name taken, the disk filling) slips by.

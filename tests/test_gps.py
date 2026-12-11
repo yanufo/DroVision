@@ -3,13 +3,19 @@ and the server for a retry's kept images."""
 
 import io
 import os
+import struct
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from backend import image_gps
-from frontend.components.gps import read_gps, read_image_info
+from frontend.components.gps import (
+    MP4_EPOCH,
+    read_gps,
+    read_image_info,
+    read_video_created,
+)
 from tests.fakes import jpeg_bytes
 
 TOYOTA = (34.7078268, 137.2998995)
@@ -82,3 +88,37 @@ def test_dji_eo_and_ir_pair_read_the_same_place_and_time():
     assert distance_m(a, b) < 10
     assert ta and tb and abs((ta - tb).total_seconds()) < 5
     assert image_gps.file_position(ir) == b
+
+
+def _box(kind, body):
+    return struct.pack(">I4s", 8 + len(body), kind) + body
+
+
+def _mp4(created, version=0, moov_last=False):
+    if version == 1:
+        mvhd = bytes([1, 0, 0, 0]) + struct.pack(">QQ", created, created) + bytes(88)
+    else:
+        mvhd = bytes(4) + struct.pack(">II", created, created) + bytes(88)
+    ftyp = _box(b"ftyp", b"mp42" + bytes(4))
+    mdat = _box(b"mdat", bytes(100))
+    moov = _box(b"moov", _box(b"mvhd", mvhd))
+    return ftyp + (mdat + moov if moov_last else moov + mdat)
+
+
+def _seconds(when):
+    return int((when - MP4_EPOCH).total_seconds())
+
+
+@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.parametrize("moov_last", [False, True])
+def test_reads_video_recording_time_and_rewinds(version, moov_last):
+    taken = datetime(2026, 10, 8, 14, 5, 18)
+    data = io.BytesIO(_mp4(_seconds(taken), version, moov_last))
+
+    assert read_video_created(data) == taken
+    assert data.tell() == 0
+
+
+@pytest.mark.parametrize("data", [_mp4(0), b"not a video", b""])
+def test_video_without_a_recording_time(data):
+    assert read_video_created(io.BytesIO(data)) is None

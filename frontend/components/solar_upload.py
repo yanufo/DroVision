@@ -5,7 +5,7 @@ takes (upload_limits) and what is wrong (POST /solar/reports/check). The form
 shows the answers. See docs/api.md, "Solar", for the order of the requests.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import PurePosixPath
 
 import streamlit as st
@@ -23,6 +23,7 @@ from frontend.components.confirm import (
 from frontend.components.drone_select import drone_model_select
 from frontend.components.gps import capture_range
 from frontend.components.gps import locations as gps_locations
+from frontend.components.prefill import prefill_datetime
 from frontend.components.storage_check import (
     GB,
     check_storage_again,
@@ -514,14 +515,31 @@ def solar_form(report=None):
                 value=initial.get("inspection_site", ""),
                 key=f"solar_site_{fk}",
             )
-            inspection_dt = st.datetime_input(
-                "Inspection Date Time",
-                value=(
+            # The latest capture time of the newly chosen thermal images.
+            thermal = [
+                upload
+                for dataset in ("thermal_eo", "thermal_ir")
+                for upload in datasets.get(dataset) or []
+            ]
+            taken = capture_range(thermal, f"solar_gps_{fk}")
+            filled = prefill_datetime(
+                f"solar_dt_{fk}",
+                taken and taken[1],
+                initial=(
                     datetime.fromisoformat(initial["inspection_datetime"])
                     if retry else None
                 ),
-                key=f"solar_dt_{fk}",
             )
+            inspection_dt = st.datetime_input(
+                "Inspection Date Time",
+                key=f"solar_dt_{fk}",
+                step=timedelta(minutes=1),
+            )
+            if filled:
+                st.caption(
+                    "Filled in from the thermal images (latest capture). "
+                    "Change it if needed."
+                )
 
         parameters = {
             "report_name": report_name.strip(),

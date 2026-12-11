@@ -232,6 +232,18 @@ def content_problems(dataset, heads):
     return []
 
 
+def empty_problems(field, label, sizes):
+    """Files of 0 bytes. sizes: {name: size}."""
+    empty = [name for name, size in sizes.items() if size == 0]
+    if empty:
+        return [problem(
+            field,
+            f"'{label}' contains {len(empty)} empty file(s): {_list(empty)}. "
+            "Please choose files that are not empty.",
+        )]
+    return []
+
+
 def solar_file_problems(dataset, drone_model, names):
     return file_problems(
         dataset,
@@ -355,7 +367,10 @@ def solar_problems(drone_model, files, limit):
             problems.append(problem(dataset, f"Please choose a folder for '{label}'."))
             continue
 
-        found = solar_file_problems(dataset, drone_model, sizes)
+        found = (
+            solar_file_problems(dataset, drone_model, sizes)
+            or empty_problems(dataset, label, sizes)
+        )
         found += size_problems(dataset, sum(sizes.values()), limit)
         problems += found
 

@@ -618,7 +618,7 @@ def test_dataset_cannot_be_cleared_while_submitted(db, status):
 # JPEG CONTENT
 # ==================================================
 
-@pytest.mark.parametrize("content", [b"\x89PNG\r\n\x1a\n", b"just text", b""])
+@pytest.mark.parametrize("content", [b"\x89PNG\r\n\x1a\n", b"just text"])
 def test_file_named_jpg_that_is_not_jpeg_is_refused(content):
     create()
 
@@ -626,6 +626,17 @@ def test_file_named_jpg_that_is_not_jpeg_is_refused(content):
 
     assert response.status_code == 400
     assert "not JPEG images: DJI_0003_T.JPG" in response.json()["detail"]
+    assert not list((config.SOLAR_DIR / NAME / "thermal/IR").iterdir())
+
+
+def test_empty_file_is_refused_as_empty():
+    create()
+
+    response = upload("thermal_ir", "DJI_0003_T.JPG", content=b"")
+
+    assert response.status_code == 400
+    assert "1 empty file(s): DJI_0003_T.JPG" in response.json()["detail"]
+    assert response.json()["field"] == "thermal_ir"
     assert not list((config.SOLAR_DIR / NAME / "thermal/IR").iterdir())
 
 

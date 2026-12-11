@@ -68,11 +68,12 @@ REQUIRED = {
 FILE_LABELS = {"video": "MP4 file", "srt": "SRT file"}
 
 
-def _problems(details, filenames):
+def _problems(details, files):
     """Problems of the fields and files, without the database's duplicates.
 
     details: report_name, drone_model, uav_id, inspection_datetime,
-    safe_clearance, any of them empty. filenames: {"video", "srt"} -> name or None.
+    safe_clearance, any of them empty.
+    files: {"video", "srt"} -> (name, size in bytes) or None.
     """
 
     problems = upload_rules.report_name_problems(details.get("report_name") or "")
@@ -85,25 +86,28 @@ def _problems(details, filenames):
     problems += upload_rules.safe_clearance_problems(details.get("safe_clearance"))
 
     for kind, label in FILE_LABELS.items():
-        name = filenames.get(kind)
+        name, size = files.get(kind) or (None, None)
         if not name:
             problems.append(upload_rules.problem(kind, f"Please upload an {label}."))
         else:
-            problems += upload_rules.file_problems(
-                kind, label, [name], upload_rules.ROW_FILE_TYPES[kind]
+            problems += (
+                upload_rules.file_problems(
+                    kind, label, [name], upload_rules.ROW_FILE_TYPES[kind]
+                )
+                or upload_rules.empty_problems(kind, label, {name: size})
             )
 
     return problems
 
 
-def check_report(details, filenames):
+def check_report(details, files):
     """Every problem the report would run into, before the files are sent.
 
     Returns a list of problems (upload_rules.problem), empty if all is well.
     create_report() runs the same checks.
     """
 
-    problems = _problems(details, filenames)
+    problems = _problems(details, files)
 
     if not problems:
         taken = queries.find_taken(
@@ -157,15 +161,15 @@ def create_report(
         "inspection_datetime": inspection_dt,
         "safe_clearance": safe_clearance,
     }
+    video_size = storage.file_size(video) if video is not None else 0
+    srt_size = storage.file_size(srt) if srt is not None else 0
+
     upload_rules.raise_first(_problems(details, {
-        "video": video_name if video is not None else None,
-        "srt": srt_name if srt is not None else None,
+        "video": (video_name, video_size) if video is not None else None,
+        "srt": (srt_name, srt_size) if srt is not None else None,
     }))
 
-    storage.ensure_room(
-        config.INPUT_DIR,
-        storage.file_size(video) + storage.file_size(srt),
-    )
+    storage.ensure_room(config.INPUT_DIR, video_size + srt_size)
 
     filename = make_filename(uav_id, inspection_dt, safe_clearance)
 

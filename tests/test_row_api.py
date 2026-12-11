@@ -234,6 +234,18 @@ def test_create_rejects_wrong_file_type(fake):
     fake.queries.create_report.assert_not_called()
 
 
+@pytest.mark.parametrize("kind", ["video", "srt"])
+def test_create_rejects_empty_file(fake, kind):
+    files = {"video": ("a.mp4", b"video"), "srt": ("a.srt", b"srt")}
+    files[kind] = (files[kind][0], b"")
+
+    response = client.post(URL, data=FORM, files=files)
+
+    assert response.status_code == 400
+    assert "empty file" in response.json()["detail"]
+    fake.queries.create_report.assert_not_called()
+
+
 def test_archive():
     response = client.post(
         f"{URL}/archive",

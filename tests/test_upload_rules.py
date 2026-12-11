@@ -438,3 +438,29 @@ def test_uav_id_problems(uav_id, ok):
 ])
 def test_safe_clearance_problems(clearance, ok):
     assert (upload_rules.safe_clearance_problems(clearance) == []) is ok
+
+
+# ==================================================
+# EMPTY FILES
+# ==================================================
+
+def test_empty_problems_names_only_empty_files():
+    problems = upload_rules.empty_problems("mapping", "Mapping", {"a.jpg": 0, "b.jpg": 5})
+    assert fields(problems) == ["mapping"]
+    assert "1 empty file(s): a.jpg." in problems[0]["detail"]
+    assert upload_rules.empty_problems("mapping", "Mapping", {"b.jpg": 5}) == []
+
+
+def test_solar_problems_finds_empty_file():
+    files = {**DJI, "thermal_eo": {"DJI_0003_V.JPG": 0, "DJI_0004_V.JPG": 10}}
+    problems = upload_rules.solar_problems("DJI M4TD", files, LIMIT)
+    assert fields(problems) == ["thermal_eo"]
+    assert "empty file" in problems[0]["detail"]
+
+
+@pytest.mark.parametrize("kind", ["video", "srt"])
+def test_row_check_finds_empty_file(row_db, kind):
+    body = {**ROW_REPORT, kind: {**ROW_REPORT[kind], "size": 0}}
+    problems = row_check(**body)
+    assert fields(problems) == [kind]
+    assert "empty file" in problems[0]["detail"]

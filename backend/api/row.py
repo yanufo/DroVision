@@ -125,11 +125,11 @@ def check_report(check: RowCheck):
     `POST /row/reports` will accept the report. It runs the same checks.
     """
     details = check.model_dump(exclude={"video", "srt"})
-    filenames = {
-        "video": check.video and check.video.name,
-        "srt": check.srt and check.srt.name,
+    files = {
+        kind: (info.name, info.size) if info else None
+        for kind, info in (("video", check.video), ("srt", check.srt))
     }
-    return {"problems": row_service.check_report(details, filenames)}
+    return {"problems": row_service.check_report(details, files)}
 
 
 # Must come before /{report_id}

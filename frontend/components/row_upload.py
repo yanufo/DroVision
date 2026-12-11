@@ -33,6 +33,7 @@ from frontend.components.upload_check import (
     check_row,
     form_settings,
     picker_types,
+    problems_for,
     show_problems,
     types_text,
 )
@@ -81,6 +82,29 @@ def file_picker(label, types, key):
 def file_info(upload):
     """(name, size) for the check, or None."""
     return (upload.name, upload.size) if upload is not None else None
+
+
+def show_file_problems(details, pickers):
+    """The server's word on each chosen file (empty, wrong type), under its picker.
+
+    pickers: {"video"|"srt": (upload or None, slot)}. Shown as soon as a file
+    is chosen, not only on Next; a picker with no file stays quiet. The check
+    is the same, cached, one blocked() makes, so this costs no extra request.
+    """
+    if all(upload is None for upload, _ in pickers.values()):
+        return
+    try:
+        problems = check_row(
+            details,
+            file_info(pickers["video"][0]),
+            file_info(pickers["srt"][0]),
+        )
+    except ApiError:
+        return  # blocked() reports it on Next
+    for kind, (upload, slot) in pickers.items():
+        found = problems_for(problems, kind) if upload is not None else []
+        if found:
+            slot.error("\n\n".join(found))
 
 
 def row_summary(details, inspection_dt, video, srt, sizes):
@@ -185,9 +209,11 @@ def new_row_report_dialog():
 
             with col1:
                 uploaded_video = file_picker("Choose a MP4 file", types["video"], f"video_{fk}")
+                video_slot = st.empty()
 
             with col2:
                 uploaded_srt = file_picker("Choose a SRT file", types["srt"], f"srt_{fk}")
+                srt_slot = st.empty()
 
         sizes = {
             "video": uploaded_video.size if uploaded_video else 0,
@@ -262,6 +288,10 @@ def new_row_report_dialog():
         "inspection_datetime": inspection_dt and inspection_dt.isoformat(),
         "safe_clearance": safe_clearance,
     }
+    show_file_problems(
+        details,
+        {"video": (uploaded_video, video_slot), "srt": (uploaded_srt, srt_slot)},
+    )
     ready = reviewing(review_key) and not blocked(
         details, uploaded_video, uploaded_srt, enough_space, sizes, storage_key
     )

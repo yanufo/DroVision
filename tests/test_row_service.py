@@ -187,7 +187,7 @@ def test_failed_save_leaves_nothing_behind(env):
             raise OSError("disk full")
 
     with pytest.raises(OSError):
-        create(srt=BrokenUpload())
+        create(srt=BrokenUpload(b"srt"))
 
     env.queries.delete_report.assert_called_once_with(1)
     assert names(config.INPUT_DIR) == set()
@@ -226,3 +226,12 @@ def test_recorded_path_wins_over_output_directory(env, tmp_path):
 
 def test_missing_file_returns_none(env):
     assert row_service.find_report_file(report(), "debug") is None
+
+
+@pytest.mark.parametrize("kind", ["video", "srt"])
+def test_create_rejects_empty_file(env, kind):
+    with pytest.raises(ValidationError, match="empty file"):
+        create(**{kind: io.BytesIO(b"")})
+
+    env.queries.create_report.assert_not_called()
+    assert not config.INPUT_DIR.exists() or names(config.INPUT_DIR) == set()

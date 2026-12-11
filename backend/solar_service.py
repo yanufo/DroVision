@@ -213,8 +213,12 @@ def add_files(report_id, dataset, files):
     sizes.update(incoming)
 
     # Content only once the names are right: a.txt is wrong for its name.
+    # An empty file is named as empty, not as "not a JPEG".
     upload_rules.raise_first(
         upload_rules.solar_file_problems(dataset, report["drone_model"], incoming)
+        or upload_rules.empty_problems(
+            dataset, upload_rules.SOLAR_DATASETS[dataset], incoming
+        )
         or upload_rules.content_problems(dataset, heads)
     )
     upload_rules.raise_first(upload_rules.size_problems(

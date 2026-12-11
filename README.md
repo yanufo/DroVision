@@ -152,8 +152,13 @@ that "Try again" can be tested.
    uncompiled image under the same name, so build with `--release` right
    before exporting.
 
-2. Copy `drovision.tar`, `docker-compose.yml`, `config/` and `scripts/` into one
-   folder inside WSL, for example `~/drovision`.
+2. Copy these into one folder inside the WSL filesystem, for example
+   `~/drovision` (from Windows: `\\wsl$\Ubuntu\home\<user>\drovision`, not a
+   folder under `/mnt/c`):
+   `drovision.tar`, `docker-compose.yml`, `config/config.yml`, `scripts/deploy.sh`,
+   `scripts/build.sh` and `.env.example`. Do not copy `docker-compose.dev.yml` or
+   any source code. On a new laptop, create `config/.env` there with new
+   passwords instead of copying the development one.
 
 3. In the WSL terminal, in that folder:
    ```bash
@@ -162,10 +167,66 @@ that "Try again" can be tested.
    ```
 
 Database changes are applied when the API starts. Back up the database before an
-update.
+update:
+
+```bash
+docker exec drovision-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -u root drovision_db' > backup.sql
+```
 
 The UI is at `http://localhost:8501`. The API is at `http://localhost:8000`, only
 on the same machine because it has no authentication.
+
+### New Windows laptop (first time)
+
+Do this once, before steps 2 and 3 above.
+
+1. **WSL2 with Ubuntu.** In an administrator PowerShell, run
+   `wsl --install -d Ubuntu`, then restart Windows.
+
+2. **systemd in WSL**, so that Docker starts with WSL and the containers come
+   back (`restart: unless-stopped`). In Ubuntu:
+   ```bash
+   printf '[boot]\nsystemd=true\n' | sudo tee /etc/wsl.conf
+   ```
+   then run `wsl --shutdown` in PowerShell and open Ubuntu again.
+
+3. **Docker Engine inside WSL** (not Docker Desktop). Install `docker-ce`,
+   `docker-ce-cli`, `containerd.io` and `docker-compose-plugin` from Docker's
+   apt repository (docs.docker.com/engine/install/ubuntu), then:
+   ```bash
+   sudo usermod -aG docker $USER    # then close and reopen the terminal
+   docker compose version
+   ```
+
+4. **Airflow and the pipelines** must be installed and running first: their
+   compose project creates the network the API joins (see [Reaching Airflow](#reaching-airflow)).
+
+5. **Data folders** from `config/config.yml`, writable by Airflow:
+   ```bash
+   sudo mkdir -p /data/EGAT/inspections/row /data/EGAT/inspections/output/row /data/solar
+   sudo chown -R $USER: /data
+   ```
+
+6. **Free disk space on Windows** (recommended): uncomment
+   `- /mnt/c:/host/c:ro` in `docker-compose.yml` and `host_drive: "/host/c"`
+   in `config/config.yml`.
+
+7. **After copying the files** (step 2 above), in `~/drovision`:
+   ```bash
+   chmod +x scripts/*.sh                          # copying from Windows drops this
+   sed -i 's/\r$//' scripts/*.sh config/config.yml docker-compose.yml   # Windows line endings, if any
+   mkdir -p config && cp .env.example config/.env # then set every password
+   ```
+   `DB_USER`/`DB_PASSWORD`/`DB_NAME` must equal `MYSQL_USER`/`MYSQL_PASSWORD`/`MYSQL_DATABASE`.
+   Also set the `AIRFLOW_*` credentials and `SOLAR_PROCESSING_DAG_ID`.
+
+8. **Check the installation** after `./scripts/deploy.sh start`:
+   - `docker compose ps`: all three containers are `healthy`
+   - `curl http://localhost:8000/health` answers
+   - `http://localhost:8501` opens in the Windows browser
+   - a small test report reaches Airflow and its status changes in the UI
+
+   The 3D viewer on the home page needs internet access (Three.js from a CDN).
 
 ## Configuration
 

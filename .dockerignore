@@ -55,3 +55,7 @@ frontend/assets/models/*.blend
 frontend/assets/models/*.blend1
 frontend/assets/models/*.fbx
 frontend/assets/models/*.mtl
+
+# Deployment bundle (scripts/bundle.sh)
+deploy_bundle/
+*.tar

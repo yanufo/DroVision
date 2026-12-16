@@ -1,9 +1,27 @@
 import base64
+from functools import lru_cache
 
 import streamlit as st
 
 
-from frontend.paths import MODELS_DIR
+from frontend.paths import JS_DIR, MODELS_DIR
+
+# Three.js r128 and its add-ons, stored in frontend/assets/js so the viewer
+# works without internet access.
+JS_FILES = ("three.min.js", "OrbitControls.js", "OBJLoader.js")
+
+
+@lru_cache(maxsize=1)
+def _three_js_scripts():
+    """Return the vendored Three.js files as inline <script> tags."""
+    tags = []
+    for name in JS_FILES:
+        code = (JS_DIR / name).read_text(encoding="utf-8")
+        # A literal </script> would end the inline tag early
+        code = code.replace("</script", "<\\/script")
+        tags.append(f"<script>\n{code}\n</script>")
+    return "\n".join(tags)
+
 
 def display_3d_drone(
     height: int = 520,
@@ -20,11 +38,7 @@ def display_3d_drone(
 
     <head>
 
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-
-    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
-
-    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/OBJLoader.js"></script>
+    {_three_js_scripts()}
 
     <style>
 

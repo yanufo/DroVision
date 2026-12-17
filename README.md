@@ -139,43 +139,25 @@ that "Try again" can be tested.
 
 ## Deployment (Windows with WSL2 and Docker Engine)
 
-Everything for a site laptop goes into one folder, `deploy_bundle/`:
+**Follow [docs/site-install.md](docs/site-install.md).** It has every step, from
+filling the hard disk to the test reports. The bundle contains a copy, `INSTALL.md`.
 
-1. On Ubuntu, make the bundle (Nuitka build plus `docker save`, this takes a while):
-   ```bash
-   ./scripts/bundle.sh                    # first time, or when a pipeline image changed
-   ./scripts/bundle.sh --skip-pipelines   # only DroVision changed: keeps the large pipelines.tar
-   ```
-   It builds the release image, stops if it is not compiled, and writes:
+`scripts/bundle.sh` makes `deploy_bundle/`, with everything from this repository
+and the Solar repository (`../Solar`, or `SOLAR_DIR`):
 
-   | In `deploy_bundle/` | |
-   |---|---|
-   | `images/drovision.tar` | `drovision-drovision-app` (compiled) and `drovision-mysql` |
-   | `images/pipelines.tar` | the pipeline images that are not on Harbor (see below) |
-   | `docker-compose.yml`, `config/config.yml`, `.env.example` | |
-   | `scripts/install.sh`, `deploy.sh`, `build.sh`, `images.sh` | |
-   | `SHA256SUMS` | checksums of the image files |
-   | `BUNDLE.txt` | build date, and a checklist of what is **not** in the bundle |
+```bash
+./scripts/bundle.sh                    # first time, or when a pipeline image changed
+./scripts/bundle.sh --skip-pipelines   # only DroVision changed: keeps the large pipelines.tar
+```
 
-   It contains no source code and no `config/.env`. `deploy.sh dev` and
-   `start --rebuild` overwrite the image with an uncompiled one, so always
-   export through `bundle.sh`, never with a plain `docker save`.
+It contains no source code and no `config/.env`. `deploy.sh dev` and
+`start --rebuild` overwrite the image with an uncompiled one, so always
+export through `bundle.sh`, never with a plain `docker save`.
 
-2. Copy the whole `deploy_bundle` folder to the hard disk, and on the site
-   laptop into the WSL filesystem, for example `~/drovision` (from Windows:
-   `\\wsl$\Ubuntu\home\<user>\drovision`, not a folder under `/mnt/c`).
-
-3. In the WSL terminal, in that folder (Airflow must be running):
-   ```bash
-   bash scripts/install.sh
-   ```
-   It checks the image files, fixes Windows line endings, loads the images,
-   creates `config/.env` from `.env.example` on the first run (set the
-   passwords, then run it again), creates the `/data` folders, lists any
-   missing Harbor images, starts the stack and waits until it is healthy.
-
-4. Work through the checklist in `BUNDLE.txt`: Harbor images, Airflow, the
-   DAGs and the `/deployment` folders.
+`scripts/install.sh` installs it on the laptop, and can be run again at any time.
+It also writes the Solar DAG into Airflow's `dags/dronet/solar/`, with
+`REPO_DIR`, `RUN_AS` and `DOCKER_GID` set for that laptop. Make DAG changes in
+the Solar repository, not in the laptop's copy.
 
 ### Processing pipeline images
 
@@ -194,6 +176,7 @@ image is missing on the site machine, `docker run` tries to pull it from
 | `EGATWorkflowPipeline` (Right-of-Way) | `harbor.je.gec.local/dronet_gve/egatbdmp3-tensorrt-23.04-py3` |
 | | `harbor.je.gec.local/dronet_gve/egatftpupload` |
 | | `harbor.je.gec.local/dronet_gve/egatworkflowcleanup` |
+| (starts `EGATWorkflowPipeline`, always running) | `harbor.je.gec.local/dronet_gve/egatbdmtrigger` |
 
 The `<TRT tag>` depends on the CUDA version of the **site** GPU (`set_trt_tag`
 in Airflow's `dags/modules/utility.py`): `25.06-py3` for CUDA 12.9 or newer,
@@ -204,74 +187,28 @@ is `VA_INFERENCE_STACK_VER` in `dags/modules/module_env.py`.
 The image lists are in `scripts/images.sh`; keep it up to date when a DAG
 changes its image. `bundle.sh` saves the non-Harbor images
 (`meiji-solar-preprocess`, `webodm/odx:gpu`) into `images/pipelines.tar`.
-The `harbor.je.gec.local` images are not bundled: pull them on the site with
-an authorized Harbor account. `BUNDLE.txt` and `install.sh` list the exact
-`docker pull` commands, and `install.sh` reports any that are still missing.
+`install.sh` pulls the `harbor.je.gec.local` images on the laptop.
 The images keep the names the DAGs use, so they need no `docker tag`.
 
-The images also need these on the site:
-- **the DAG files**, in Airflow's `dags/` folder, including `dags/modules/`
-- **what the DAGs mount**:
-  - `/deployment/EGAT/EGAT_BDM_P3/{Config,Database}` and `/deployment/EGAT/EGAT_FTP_Upload/Config` (Right-of-Way)
-  - the Solar models under `/deployment/solar/models`
-  - the Solar repository's `config/` and `logs/` at `REPO_DIR`, set at the top of `SolarPreprocessingPipeline.py`
+The DAGs also use these folders, which are not in the bundle:
+- `/deployment/solar/airflow` - Airflow and all DAG files
+- `/deployment/solar/models` - the Solar models
+- `/deployment/EGAT/EGAT_BDM_P3` and `EGAT_FTP_Upload` - Right-of-Way model, settings and upload account
+- `/deployment/EGAT/EGAT_BDM_Trigger` - starts `EGATWorkflowPipeline` when a report is submitted
 
-Database changes are applied when the API starts. Back up the database before an
-update:
+Nothing else in `/deployment/EGAT` is needed.
 
-```bash
-docker exec drovision-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -u root drovision_db' > backup.sql
-```
+### After installation
 
 The UI is at `http://localhost:8501`. The API is at `http://localhost:8000`, only
 on the same machine because it has no authentication.
 
-### New Windows laptop (first time)
+Database changes are applied when the API starts. Back up the database before an
+update (see [Updating](docs/site-install.md#updating-an-installed-laptop)).
 
-Do this once, before steps 2 and 3 above.
-
-1. **WSL2 with Ubuntu.** In an administrator PowerShell, run
-   `wsl --install -d Ubuntu`, then restart Windows.
-
-2. **systemd in WSL**, so that Docker starts with WSL and the containers come
-   back (`restart: unless-stopped`). In Ubuntu:
-   ```bash
-   printf '[boot]\nsystemd=true\n' | sudo tee /etc/wsl.conf
-   ```
-   then run `wsl --shutdown` in PowerShell and open Ubuntu again.
-
-3. **Docker Engine inside WSL** (not Docker Desktop). Install `docker-ce`,
-   `docker-ce-cli`, `containerd.io` and `docker-compose-plugin` from Docker's
-   apt repository (docs.docker.com/engine/install/ubuntu), then:
-   ```bash
-   sudo usermod -aG docker $USER    # then close and reopen the terminal
-   docker compose version
-   ```
-
-4. **Airflow and the pipelines** must be installed and running first: their
-   compose project creates the network the API joins (see [Reaching Airflow](#reaching-airflow)).
-   Load their images too (see [Processing pipeline images](#processing-pipeline-images)).
-
-5. **Data folders** from `config/config.yml`, writable by Airflow (`install.sh` creates them if missing):
-   ```bash
-   sudo mkdir -p /data/EGAT/inspections/row /data/EGAT/inspections/output/row /data/solar
-   sudo chown -R $USER: /data
-   ```
-
-6. **Free disk space on Windows** (recommended): uncomment
-   `- /mnt/c:/host/c:ro` in `docker-compose.yml` and `host_drive: "/host/c"`
-   in `config/config.yml`.
-
-7. **`config/.env`**: the first `bash scripts/install.sh` creates it from
-   `.env.example` and stops. Set every password, then run it again.
-   `DB_USER`/`DB_PASSWORD`/`DB_NAME` must equal `MYSQL_USER`/`MYSQL_PASSWORD`/`MYSQL_DATABASE`.
-   Also set the `AIRFLOW_*` credentials and `SOLAR_PROCESSING_DAG_ID`.
-
-8. **Check the installation** (`install.sh` checks the first two):
-   - `docker compose ps`: all three containers are `healthy`
-   - `curl http://localhost:8000/health` answers
-   - `http://localhost:8501` opens in the Windows browser
-   - a small test report reaches Airflow and its status changes in the UI
+**Free disk space on Windows** (recommended on WSL): uncomment
+`- /mnt/c:/host/c:ro` in `docker-compose.yml` and `host_drive: "/host/c"`
+in `config/config.yml`, then run `./scripts/deploy.sh start`.
 
 ## Configuration
 

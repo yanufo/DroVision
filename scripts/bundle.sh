@@ -4,14 +4,17 @@
 #   ./scripts/bundle.sh                   release build + app and pipeline images
 #   ./scripts/bundle.sh --skip-pipelines  keep the existing pipelines.tar (only the app changed)
 #
-# Copy the whole deploy_bundle folder to the site laptop, then run
-# ./scripts/install.sh inside it. Harbor images are not bundled: see BUNDLE.txt.
+# The bundle holds what comes from this repository and from ../Solar (set
+# SOLAR_DIR for another place). The /deployment folders, the Airflow images and
+# the Harbor images are separate: docs/site-install.md has every step.
 
 set -e
 cd "$(dirname "$0")/.."
 source scripts/images.sh
 
 BUNDLE=deploy_bundle
+SOLAR_DIR="${SOLAR_DIR:-../Solar}"
+SOLAR_FILES=(config/config.yaml dags/SolarPreprocessingPipeline.py)
 SKIP_PIPELINES=false
 
 while [[ $# -gt 0 ]]; do
@@ -38,7 +41,13 @@ if [ "$SKIP_PIPELINES" = true ] && [ ! -f "$BUNDLE/images/pipelines.tar" ]; then
     exit 1
 fi
 
-# 1. Every image to save must exist, checked before the slow build
+# 1. Every file and image to save must exist, checked before the slow build
+for file in "${SOLAR_FILES[@]}"; do
+    if [ ! -f "$SOLAR_DIR/$file" ]; then
+        echo "❌ $SOLAR_DIR/$file not found. Set SOLAR_DIR to the Solar repository."
+        exit 1
+    fi
+done
 if [ "$SKIP_PIPELINES" = false ]; then
     missing=()
     for image in "${BUNDLED_IMAGES[@]}"; do
@@ -102,47 +111,27 @@ cp config/config.yml "$BUNDLE/config/"
 cp scripts/deploy.sh scripts/build.sh scripts/install.sh scripts/images.sh "$BUNDLE/scripts/"
 chmod +x "$BUNDLE"/scripts/*.sh
 
-# 5. Notes: what is in the bundle and what the site still needs
+# 5. Solar: only its settings and DAG. Its code is in the meiji-solar-preprocess image.
+mkdir -p "$BUNDLE/solar/logs"
+for file in "${SOLAR_FILES[@]}"; do
+    mkdir -p "$BUNDLE/solar/$(dirname "$file")"
+    cp "$SOLAR_DIR/$file" "$BUNDLE/solar/$file"
+done
+
+# 6. Instructions, and what this bundle is
+cp docs/site-install.md "$BUNDLE/INSTALL.md"
 {
     echo "DroVision deployment bundle"
-    echo "==========================="
     echo "Built:    $(date '+%Y-%m-%d %H:%M')"
     echo "Compiled: $compiled"
-    echo ""
-    echo "Install: copy this whole folder into the WSL filesystem (e.g. ~/drovision),"
-    echo "then run ./scripts/install.sh in it. Airflow must be running first."
-    echo ""
-    echo "Images in this bundle"
-    echo "---------------------"
-    for image in "${APP_IMAGES[@]}"; do
-        echo "  images/drovision.tar  $image  $(docker image inspect -f '{{.Id}}' "$image" | cut -c8-19)"
-    done
-    for image in "${BUNDLED_IMAGES[@]}"; do
-        echo "  images/pipelines.tar  $image"
+    for image in "${APP_IMAGES[@]}" "${BUNDLED_IMAGES[@]}"; do
+        echo "Image:    $image  $(docker image inspect -f '{{.Id}}' "$image" | cut -c8-19)"
     done
     echo ""
-    echo "NOT in this bundle: docker pull on the site (Harbor account)"
-    echo "------------------------------------------------------------"
-    for image in "${HARBOR_IMAGES[@]}"; do
-        echo "  [ ] docker pull $image"
-    done
-    echo "  [ ] ONE of these, by the site GPU's CUDA version (nvidia-smi):"
-    for entry in "${TRT_TAGS[@]}"; do
-        echo "        docker pull $TRT_IMAGE_PREFIX-${entry%%:*}:$TRT_IMAGE_VERSION   # ${entry#*:}"
-    done
-    echo ""
-    echo "NOT in this bundle: set up on the site separately"
-    echo "-------------------------------------------------"
-    echo "  [ ] Airflow and its compose project (creates the network the API joins)"
-    echo "  [ ] DAG files in Airflow's dags/ folder, including dags/modules/"
-    echo "  [ ] /deployment/EGAT/EGAT_BDM_P3/{Config,Database}"
-    echo "  [ ] /deployment/EGAT/EGAT_FTP_Upload/Config"
-    echo "  [ ] /deployment/solar/models"
-    echo "  [ ] Solar repository config/ and logs/ at REPO_DIR (SolarPreprocessingPipeline.py)"
-    echo "  [ ] config/.env with new passwords (install.sh creates it from .env.example)"
+    echo "How to install: see INSTALL.md"
 } > "$BUNDLE/BUNDLE.txt"
 
-# 6. Checksums of the image files, so that install.sh can detect a bad copy.
+# 7. Checksums of the image files, so that install.sh can detect a bad copy.
 # Only the tars: install.sh fixes Windows line endings in the text files.
 echo "🔢 Writing checksums..."
 (cd "$BUNDLE" && sha256sum images/*.tar > SHA256SUMS)
@@ -150,8 +139,4 @@ echo "🔢 Writing checksums..."
 echo ""
 echo "✅ Bundle ready: $BUNDLE ($(du -sh "$BUNDLE" | cut -f1))"
 echo ""
-echo "Next:"
-echo "  1. Copy the whole $BUNDLE folder to the hard disk"
-echo "  2. On the site laptop, copy it into WSL (e.g. ~/drovision) and run ./scripts/install.sh"
-echo "  3. Pull the Harbor images listed in $BUNDLE/BUNDLE.txt"
-echo ""
+echo "Next: fill the hard disk, part A of $BUNDLE/INSTALL.md"

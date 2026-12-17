@@ -14,14 +14,23 @@ BUNDLED_IMAGES=(
     webodm/odx:gpu           # started by meiji-solar-preprocess (odx.docker_image in the Solar config.yaml)
 )
 
-# Pipeline images on Harbor: NOT in the bundle, docker pull them on the site
-# with an authorized account.
+# Airflow's own images: NOT in the bundle, loaded on the site from
+# airflow_images.tar (docs/site-install.md)
+AIRFLOW_IMAGES=(
+    apache/airflow:2.6.3m
+    postgres:13
+    redis:latest
+)
+
+# Pipeline images on Harbor: NOT in the bundle, pulled by install.sh on the
+# site (needs docker login with an authorized account).
 HARBOR_IMAGES=(
     harbor.je.gec.local/revida_pipeline/detect-cuda-version          # SolarWorkflowPipeline
     harbor.je.gec.local/dronet_gve/solarbdm-ubuntu-24.04             # SolarWorkflowPipeline
     harbor.je.gec.local/dronet_gve/egatbdmp3-tensorrt-23.04-py3      # EGATWorkflowPipeline
     harbor.je.gec.local/dronet_gve/egatftpupload                     # EGATWorkflowPipeline
     harbor.je.gec.local/dronet_gve/egatworkflowcleanup               # EGATWorkflowPipeline
+    harbor.je.gec.local/dronet_gve/egatbdmtrigger                    # starts EGATWorkflowPipeline (/deployment/EGAT/EGAT_BDM_Trigger)
 )
 
 # SolarWorkflowPipeline also needs ONE of these, chosen by the site GPU's CUDA

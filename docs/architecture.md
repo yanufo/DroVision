@@ -57,6 +57,8 @@ What the backend guarantees when it triggers `SolarPreprocessingPipeline`. The p
 
 Files are exactly as uploaded: the folders a user chooses are the folders the pipeline gets. Thermal EO and IR hold the same number of images. The pipeline creates everything else (`mapping/images`, `mapping/metadata`, `thermal/metadata`, `thermal/processed`, `Output`).
 
+Temporarily, the pipeline also passes the AI step a copy of the thermal IR images with gimbal roll and yaw set to 0 (`thermal/processed/ir_gimbal_zeroed`), until the AI modules handle those angles. The uploaded files are not changed, and the handover stays the same.
+
 The rules are written twice, in `backend/upload_rules.py` and in the pipeline's checks. `tests/test_solar_handover.py` keeps them in step: it hands named and randomly generated uploads to the real API and runs the pipeline's own check (`src/check_report.py` of a Solar checkout, `SOLAR_PIPELINE_DIR`, default `../Solar`) on every folder the backend accepted. It also checks that every Solar drone model offered here can be decoded by the pipeline, and that folder names and the base path agree.
 
 ### Right-of-Way handover

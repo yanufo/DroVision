@@ -18,7 +18,7 @@ solar_layout:
 # upload size x factor + margin. The user is warned, but may continue.
 storage:
   solar_mapping_factor: 20   # ODX intermediate files, at their peak while mapping runs
-  solar_thermal_factor: 3    # IR/EO copies, temperature arrays, two colourised sets
+  solar_thermal_factor: 3    # IR/EO copies, temperature arrays, two colourised sets, gimbal-zeroed IR copy
   row_factor: 3              # video copy, debug videos and outputs
   margin_gb: 5               # always keep this much free
   # Most a Solar folder (mapping, thermal EO or thermal IR) may hold in total.

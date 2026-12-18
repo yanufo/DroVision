@@ -27,6 +27,7 @@ odx=$(docker image inspect -f '{{ index .RepoDigests 0 }}' webodm/odx:gpu)
 rm -rf "$OUT"
 mkdir -p "$OUT/config" "$OUT/solar/config" "$OUT/solar/logs"
 cp docker-compose.yml "$OUT/"
+cp -r scripts/windows_launcher "$OUT/"
 cp config/config.yml config/.env "$OUT/config/"
 cp "$SOLAR_DIR/config/config.yaml" "$OUT/solar/config/"
 cp "$SOLAR_DIR/dags/SolarPreprocessingPipeline.py" "$OUT/solar/"

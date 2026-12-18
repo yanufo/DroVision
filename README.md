@@ -37,7 +37,8 @@ Two inspection types are supported: **Right-of-Way** and **Solar Panel**.
 ├── docs/
 ├── tests/
 ├── config/                      # config.yml and .env (.env is not committed)
-├── scripts/                     # build, deploy (development), export (site laptop), mock_airflow.py
+├── scripts/                     # build, deploy (development), export (site laptop), mock_airflow.py,
+│                                # windows_launcher/ (desktop shortcut for Windows laptops)
 ├── .streamlit/config.toml       # Streamlit settings (maxUploadSize: largest single file)
 ├── .env.example                 # Template for config/.env
 ├── requirements.txt             # Runtime dependencies (pinned)
@@ -143,7 +144,7 @@ that "Try again" can be tested.
 
 This makes `export/` (about 600 MB): the compiled DroVision image, MySQL, the Solar
 preprocessing image (built from `../Solar`, or `SOLAR_DIR`), `docker-compose.yml`,
-the settings and the Solar DAG. Copy the folder to the laptop as
+the settings, the Solar DAG and the Windows launcher. Copy the folder to the laptop as
 `/deployment/drovision` and follow its `INSTALL.md` ([docs/install.md](docs/install.md)).
 
 It contains no DroVision source code, but it does contain `config/.env` with the

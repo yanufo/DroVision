@@ -103,6 +103,19 @@ cd /deployment/drovision && docker compose up -d
 Right-of-Way report. Both must reach `Completed`. Then disconnect the network
 and submit one of each again.
 
+**9. Desktop shortcut (Windows only).** In Ubuntu:
+
+```bash
+mkdir -p /mnt/c/DroVision
+cp /deployment/drovision/windows_launcher/* /mnt/c/DroVision/
+cd /mnt/c/DroVision && wscript.exe Create_Shortcut.js
+```
+
+This puts a DroVision shortcut on the Desktop and in the Start menu. It shows a
+loading window until DroVision is ready (up to 3 minutes after Windows starts), then
+opens it. Any Windows folder works instead of `C:\DroVision`; if you move it, run
+`Create_Shortcut.js` there again. Settings and details: `README.txt` in that folder.
+
 ## What /deployment must contain
 
 When this was written (December 2026), a fresh clone was **not** enough: these
@@ -134,7 +147,8 @@ docker exec drovision-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -u
 
 Copy the new files over `/deployment/drovision`, **except `config/.env`** (and any settings
 changed on the laptop). Then load the images, as in step 1, repeat step 5, and run
-`docker compose up -d`.
+`docker compose up -d`. On Windows, also copy `windows_launcher/*` to the shortcut's
+folder again (step 9).
 
 ## If something fails
 
@@ -145,3 +159,4 @@ changed on the laptop). Then load the images, as in step 1, repeat step 5, and r
 | A report stays `Queued` | Is its DAG switched on (step 7)? Right-of-Way: `docker logs egatbdmtrigger` |
 | A task cannot find or pull an image | Pull it (step 4) |
 | `EGATFTPUpload` fails | Check the SFTP account and `systemctl status ssh` |
+| The Windows shortcut says DroVision could not start | It names what it waited for; details in `%LOCALAPPDATA%\DroVision\launcher.log`. If Ubuntu is not WSL's default distribution (`wsl -l -v`), set `$wslDistro` in `Start_DroVision.ps1` |

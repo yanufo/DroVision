@@ -1,4 +1,5 @@
 import base64
+from html.parser import HTMLParser
 
 import streamlit as st
 
@@ -74,6 +75,47 @@ def themed_html(html_bytes):
     return REPORT_CSS + html
 
 
+class _ContentFinder(HTMLParser):
+    """Looks for content other than the page's head, headings and table
+    headers."""
+
+    SKIPPED = {"head", "title", "style", "script",
+               "h1", "h2", "h3", "h4", "h5", "h6", "th", "caption"}
+    CONTENT = {"img", "video", "svg", "canvas", "iframe", "td", "li"}
+
+    def __init__(self):
+        super().__init__()
+        self.skipping = 0
+        self.found = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.CONTENT:
+            self.found = True
+        elif tag in self.SKIPPED:
+            self.skipping += 1
+
+    def handle_startendtag(self, tag, attrs):
+        if tag in self.CONTENT:
+            self.found = True
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIPPED and self.skipping:
+            self.skipping -= 1
+
+    def handle_data(self, data):
+        if not self.skipping and data.strip():
+            self.found = True
+
+
+def report_is_empty(html_bytes):
+    """True when a report has nothing but a title or headings, which is how
+    a Right-of-Way report without violations comes out."""
+    finder = _ContentFinder()
+    finder.feed(html_bytes.decode("utf-8", errors="replace"))
+    finder.close()
+    return not finder.found
+
+
 def video_player(video_bytes):
 
     video_b64 = base64.b64encode(video_bytes).decode()
@@ -140,12 +182,13 @@ def preview_dialog(report_id):
 
         if html_bytes is not None:
 
-            html_content = themed_html(html_bytes)
-
-            st.iframe(
-                html_content,
-                height=550,
-            )
+            if report_is_empty(html_bytes):
+                st.success("No violations observed.")
+            else:
+                st.iframe(
+                    themed_html(html_bytes),
+                    height=550,
+                )
 
             st.download_button(
                 "⬇ Download report",

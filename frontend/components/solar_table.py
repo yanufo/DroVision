@@ -10,6 +10,10 @@ from frontend.components.report_actions import action_bar, checkbox_key
 from frontend.components.solar_upload import solar_form, start_retry
 from frontend.components.status import refresh_statuses
 
+# Retry of Failed reports from the report dialog. Hidden for now, kept for
+# later use: set to True to offer "Try again" again.
+SOLAR_RETRY_ENABLED = False
+
 COL_WEIGHTS = [1, 4, 4, 2, 2, 3, 2]
 HEADERS = [
     "Select",
@@ -61,7 +65,9 @@ def solar_report_dialog(report_id):
         elif report["status"] == "Failed":
             st.error(report["error_message"] or "Processing failed.")
 
-            if st.session_state.get("solar_retry") == report_id:
+            if not SOLAR_RETRY_ENABLED:
+                pass
+            elif st.session_state.get("solar_retry") == report_id:
                 # Correct the information or images, then regenerate.
                 solar_form(report)
             else:

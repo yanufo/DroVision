@@ -15,5 +15,5 @@ __pycache__/
 venv/
 
 
-# Deployment bundle (scripts/bundle.sh)
-deploy_bundle/
+# Deployment export (scripts/export.sh)
+export/

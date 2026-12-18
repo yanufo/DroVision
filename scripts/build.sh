@@ -63,7 +63,7 @@ else
     echo "✅ Build complete! Development image (NOT compiled, do not export)."
 fi
 echo ""
-echo "To start the application (also creates the Docker networks it needs):"
+echo "To start the application:"
 echo "  ./scripts/deploy.sh start"
 echo ""
 echo "To view logs:"

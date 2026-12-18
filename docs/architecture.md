@@ -27,7 +27,7 @@ Streamlit (frontend/) ──HTTP──> FastAPI (backend/) ──> MySQL (databa
 
 ### Networking
 
-The API container joins Airflow's Docker network (`AIRFLOW_NETWORK`, default `airflow_default`) and calls `http://airflow-webserver:8080`. Airflow must be started first. All three containers also share `airflow-network`, which `scripts/deploy.sh` creates if it is missing.
+The API container joins Airflow's Docker network (`AIRFLOW_NETWORK`, default `airflow_default`) and calls `http://airflow-webserver:8080`. Airflow must be started first. The three containers reach each other on the compose project's own network.
 
 ## Who checks what
 

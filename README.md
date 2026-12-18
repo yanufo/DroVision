@@ -37,7 +37,7 @@ Two inspection types are supported: **Right-of-Way** and **Solar Panel**.
 ├── docs/
 ├── tests/
 ├── config/                      # config.yml and .env (.env is not committed)
-├── scripts/                     # build, deploy, bundle/install (site laptop), images.sh, mock_airflow.py
+├── scripts/                     # build, deploy (development), export (site laptop), mock_airflow.py
 ├── .streamlit/config.toml       # Streamlit settings (maxUploadSize: largest single file)
 ├── .env.example                 # Template for config/.env
 ├── requirements.txt             # Runtime dependencies (pinned)
@@ -73,9 +73,7 @@ runs a build: it reinstalls the dependencies only after a change to
 | `logs` | Follow the logs of all containers |
 | `build` | Same as `./scripts/build.sh` |
 
-`start` and `dev` also create the `airflow-network` Docker network if it is
-missing and stop if Airflow's network is missing (see [Reaching Airflow](#reaching-airflow)).
-A plain `docker compose up -d` needs both networks to exist already.
+`start` and `dev` stop if Airflow's network is missing (see [Reaching Airflow](#reaching-airflow)).
 
 `./scripts/build.sh` builds a development image: the modules stay plain `.py`
 files, so the build is quick. Only images for export are compiled with Nuitka
@@ -137,34 +135,30 @@ that "Try again" can be tested.
 **Right-of-Way:** submit a report, put an `.mp4` and `.html` with its filename in
 `directories.output`, and set its `status` to `Completed` in the `inspection_reports` table.
 
-## Deployment (Windows with WSL2 and Docker Engine)
-
-**Follow [docs/site-install.md](docs/site-install.md).** It has every step, from
-filling the hard disk to the test reports. The bundle contains a copy, `INSTALL.md`.
-
-`scripts/bundle.sh` makes `deploy_bundle/`, with everything from this repository
-and the Solar repository (`../Solar`, or `SOLAR_DIR`):
+## Deployment
 
 ```bash
-./scripts/bundle.sh                    # first time, or when a pipeline image changed
-./scripts/bundle.sh --skip-pipelines   # only DroVision changed: keeps the large pipelines.tar
+./scripts/export.sh
 ```
 
-It contains no source code and no `config/.env`. `deploy.sh dev` and
-`start --rebuild` overwrite the image with an uncompiled one, so always
-export through `bundle.sh`, never with a plain `docker save`.
+This makes `export/` (about 600 MB): the compiled DroVision image, MySQL, the Solar
+preprocessing image (built from `../Solar`, or `SOLAR_DIR`), `docker-compose.yml`,
+the settings and the Solar DAG. Copy the folder to the laptop as
+`/deployment/drovision` and follow its `INSTALL.md` ([docs/install.md](docs/install.md)).
 
-`scripts/install.sh` installs it on the laptop, and can be run again at any time.
-It also writes the Solar DAG into Airflow's `dags/dronet/solar/`, with
-`REPO_DIR`, `RUN_AS` and `DOCKER_GID` set for that laptop. Make DAG changes in
-the Solar repository, not in the laptop's copy.
+It contains no DroVision source code, but it does contain `config/.env` with the
+passwords, so keep it safe. `deploy.sh dev` and `start --rebuild` overwrite the
+image with an uncompiled one, so always export with `export.sh`, never with a
+plain `docker save`.
+
+The rest of `/deployment` (Airflow, the other DAGs, the models) is maintained in other
+repositories and is not exported.
 
 ### Processing pipeline images
 
-`drovision.tar` holds only the app and its database. DroVision triggers the
-Airflow DAGs, and they start the processing images with `docker run`. If an
-image is missing on the site machine, `docker run` tries to pull it from
-`harbor.je.gec.local` or Docker Hub. Offline, that pull fails, and so does the task.
+DroVision triggers the Airflow DAGs, and they start these images with
+`docker run`. Only `meiji-solar-preprocess` is exported; the others are pulled
+during installation. An image that is missing offline makes its task fail.
 
 | DAG | Image |
 |---|---|
@@ -184,19 +178,7 @@ in Airflow's `dags/modules/utility.py`): `25.06-py3` for CUDA 12.9 or newer,
 `nvidia-smi` on the site laptop shows its CUDA version. The version (`v1.3.6`)
 is `VA_INFERENCE_STACK_VER` in `dags/modules/module_env.py`.
 
-The image lists are in `scripts/images.sh`; keep it up to date when a DAG
-changes its image. `bundle.sh` saves the non-Harbor images
-(`meiji-solar-preprocess`, `webodm/odx:gpu`) into `images/pipelines.tar`.
-`install.sh` pulls the `harbor.je.gec.local` images on the laptop.
-The images keep the names the DAGs use, so they need no `docker tag`.
-
-The DAGs also use these folders, which are not in the bundle:
-- `/deployment/solar/airflow` - Airflow and all DAG files
-- `/deployment/solar/models` - the Solar models
-- `/deployment/EGAT/EGAT_BDM_P3` and `EGAT_FTP_Upload` - Right-of-Way model, settings and upload account
-- `/deployment/EGAT/EGAT_BDM_Trigger` - starts `EGATWorkflowPipeline` when a report is submitted
-
-Nothing else in `/deployment/EGAT` is needed.
+When a DAG changes its image, update this table and step 4 of `docs/install.md`.
 
 ### After installation
 
@@ -204,11 +186,11 @@ The UI is at `http://localhost:8501`. The API is at `http://localhost:8000`, onl
 on the same machine because it has no authentication.
 
 Database changes are applied when the API starts. Back up the database before an
-update (see [Updating](docs/site-install.md#updating-an-installed-laptop)).
+update (see [Updating](docs/install.md#updating)).
 
 **Free disk space on Windows** (recommended on WSL): uncomment
 `- /mnt/c:/host/c:ro` in `docker-compose.yml` and `host_drive: "/host/c"`
-in `config/config.yml`, then run `./scripts/deploy.sh start`.
+in `config/config.yml`, then run `docker compose up -d`.
 
 ## Configuration
 
@@ -263,9 +245,6 @@ from `config/.env`. If Airflow's webserver service has another name, set
 
 After changing the network, run `deploy.sh start` (or `docker compose up -d`).
 `deploy.sh restart` keeps the old network settings.
-
-All three containers also join `airflow-network`, which is not managed by
-docker compose; `deploy.sh start` and `dev` create it if it is missing.
 
 MySQL is published on `127.0.0.1:3307`, for database tools on this machine
 only. The API reaches it through the Docker network.

@@ -30,13 +30,9 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# The Docker networks the stack joins
-check_networks() {
-    # Shared with Airflow, so it is not managed by docker compose
-    docker network inspect airflow-network > /dev/null 2>&1 \
-        || docker network create airflow-network
-    # Airflow's own network. Its docker compose project creates it, so it is
-    # never created here.
+# Airflow's own network, which the API joins. Airflow's docker compose project
+# creates it, so it is never created here.
+check_network() {
     AIRFLOW_NETWORK_NAME="${AIRFLOW_NETWORK:-$(grep -s '^AIRFLOW_NETWORK=' .env | cut -d= -f2-)}"
     AIRFLOW_NETWORK_NAME="${AIRFLOW_NETWORK_NAME:-airflow_default}"
     if ! docker network inspect "$AIRFLOW_NETWORK_NAME" > /dev/null 2>&1; then
@@ -76,7 +72,7 @@ case $ACTION in
         if [ "$REBUILD" = true ]; then
             ./scripts/build.sh
         fi
-        check_networks
+        check_network
         docker compose up -d
 
         echo ""
@@ -89,7 +85,7 @@ case $ACTION in
 
     dev)
         check_requirements
-        check_networks
+        check_network
 
         echo "🧪 Starting in development mode (source mounted, reload on save)..."
         # --build: dependencies are only reinstalled when requirements.txt or

@@ -22,9 +22,6 @@ services:
       drovision-api:
         condition: service_healthy
 
-    networks:
-      - airflow-network
-
 
   # HTTP API (backend/api/main.py), using the image built by drovision-app
   drovision-api:
@@ -66,7 +63,7 @@ services:
 
     # airflow: Airflow's own network, so that airflow-webserver resolves
     networks:
-      - airflow-network
+      - default
       - airflow
 
 
@@ -98,17 +95,11 @@ services:
       # A new name, so that drovision_db starts on an empty volume
       - drovision_db_data:/var/lib/mysql
 
-    networks:
-      - airflow-network
-
 
 volumes:
   drovision_db_data:
 
 networks:
-  airflow-network:
-    external: true
-
   # Created by Airflow's docker compose project, so Airflow must run first.
   # Another project name gives another network: set AIRFLOW_NETWORK in the
   # shell or in a .env next to this file (not config/.env).
